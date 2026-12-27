@@ -13,7 +13,7 @@ set wins over the value in the file.
 
 | Key | Default | |
 |---|---|---|
-| `ngine` | `"ngine"` | the ngine executable: a path, or a name on the PATH |
+| `ngine` | `"ngine"` | the ngine executable (0.6.0 or later): a path, or a name on the PATH. The `scores` commands run it (docs/scores.md) |
 
 ## [database]
 

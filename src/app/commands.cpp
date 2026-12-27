@@ -363,11 +363,22 @@ int seedUserlevels(const Config& config, bool restart, int onlyMode)
 
 // -- blacklist -------------------------------------------------------------------------
 
-int blacklistPlayer(const Config& config, uint32_t playerId, const std::string& reason)
+int blacklistPlayer(const Config& config, uint32_t playerId, const std::string& reason, bool remove)
 {
 	try {
 		db::Connection c;
 		openDatabase(config, c);
+		if (remove) {
+			const uint64_t removed = c.exec("DELETE FROM blacklist WHERE player_id = " + std::to_string(playerId));
+			if (removed == 0) {
+				std::printf("Player %u is not blacklisted.\n", playerId);
+				return 0;
+			}
+			const int boards = refreshPlayerBoards(c, playerId);
+			std::printf("Player %u is off the blacklist; %d boards re-ranked.\n", playerId, boards);
+			APIPP_LOG_INFO("blacklist: player %u removed, %d boards re-ranked", playerId, boards);
+			return 0;
+		}
 		db::Transaction t(c);
 		db::ensurePlayer(c, playerId);
 		const std::vector<db::Row> was =
@@ -379,10 +390,10 @@ int blacklistPlayer(const Config& config, uint32_t playerId, const std::string& 
 			c.exec("UPDATE blacklist SET reason = " + c.quote(reason) + " WHERE player_id = " + std::to_string(playerId));
 		}
 		t.commit();
-		// TODO(scores): recount the scores columns once scores are stored.
 		if (was.empty()) {
-			std::printf("Player %u blacklisted.\n", playerId);
-			APIPP_LOG_INFO("blacklist: player %u added", playerId);
+			const int boards = refreshPlayerBoards(c, playerId);
+			std::printf("Player %u blacklisted; %d boards re-ranked.\n", playerId, boards);
+			APIPP_LOG_INFO("blacklist: player %u added, %d boards re-ranked", playerId, boards);
 		} else {
 			std::printf("Player %u was blacklisted already (since %s UTC); reason updated.\n", playerId,
 				was[0][0].value_or("?").c_str());

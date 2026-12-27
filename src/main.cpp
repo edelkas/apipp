@@ -73,7 +73,7 @@ Args parseArgs(int argc, char** argv, int from)
 {
 	// Options without a value.
 	static const char* const kFlags[] = {"--debug-curl", "--login", "--no-app-id", "--no-steam-id", "--restart",
-		"--version", "--help"};
+		"--version", "--help", "--no-simulate", "--redo", "--remove"};
 	Args a;
 	for (int i = from; i < argc; i++) {
 		const std::string arg = argv[i];
@@ -743,11 +743,19 @@ const char* const kUsage =
 	"usage: apipp [--config FILE] COMMAND\n"
 	"\n"
 	"  init                          create the database and its tables\n"
+	"  upgrade                       take the database's schema to this version's\n"
 	"  seed levels [--fixture FILE]  the official levels, episodes and stories (and their maps)\n"
 	"  seed userlevels [--restart] [--mode solo|coop|race]\n"
 	"                                every userlevel, from the server's newest lists (resumable)\n"
-	"  blacklist --id N [--reason TEXT]\n"
-	"                                blacklist a player\n"
+	"  blacklist --id N [--reason TEXT] | --id N --remove\n"
+	"                                blacklist a player, or take them off; re-ranks their boards\n"
+	"  scores fetch --board B --id N [--to M] [--no-simulate]\n"
+	"                                the boards' global top 20: new runs, replays, players, simulated\n"
+	"  scores simulate [--board B [--id N]] [--redo]\n"
+	"                                simulate the runs not simulated yet (--redo: all) with ngine\n"
+	"  scores refresh [--board B [--id N]]\n"
+	"                                recompute the bests, ranks and score counts\n"
+	"                                (B: level, episode, story or userlevel)\n"
 	"  version                       the version, build and libraries\n"
 	"  fixture build --levels DIR --out FILE\n"
 	"                                make the levels fixture from the game's NPP/Levels\n"
@@ -779,6 +787,17 @@ bool setUp(const Args& a, app::Config& config)
 	return true;
 }
 
+bool parseId(const std::string& text, int64_t& id)
+{
+	char* end = nullptr;
+	const unsigned long long v = std::strtoull(text.c_str(), &end, 10);
+	if (text.empty() || *end != '\0' || text[0] == '-' || v > 0xffffffffULL) {
+		return false;
+	}
+	id = static_cast<int64_t>(v);
+	return true;
+}
+
 int serviceCommand(const std::string& command, const Args& a)
 {
 	app::Config config;
@@ -789,6 +808,8 @@ int serviceCommand(const std::string& command, const Args& a)
 	int rc = 2;
 	if (command == "init") {
 		rc = app::initDatabase(config);
+	} else if (command == "upgrade") {
+		rc = app::upgradeDatabase(config);
 	} else if (command == "seed" && a.positional.size() >= 2 && a.positional[1] == "levels") {
 		rc = app::seedLevels(config, a.get("fixture"));
 	} else if (command == "seed" && a.positional.size() >= 2 && a.positional[1] == "userlevels") {
@@ -815,7 +836,28 @@ int serviceCommand(const std::string& command, const Args& a)
 			std::fprintf(stderr, "apipp: blacklist --id N [--reason TEXT]\n");
 			return 2;
 		}
-		rc = app::blacklistPlayer(config, static_cast<uint32_t>(v), a.get("reason"));
+		rc = app::blacklistPlayer(config, static_cast<uint32_t>(v), a.get("reason"), a.has("remove"));
+	} else if (command == "scores") {
+		const std::string sub = a.positional.size() >= 2 ? a.positional[1] : std::string();
+		int64_t id = -1;
+		int64_t to = -1;
+		if ((a.has("id") && !parseId(a.get("id"), id)) || (a.has("to") && !parseId(a.get("to"), to))) {
+			std::fprintf(stderr, "apipp: --id and --to are ids (0 and up)\n");
+			return 2;
+		}
+		if (sub == "fetch") {
+			if (!a.has("board") || id < 0 || (to >= 0 && to < id)) {
+				std::fprintf(stderr, "apipp: scores fetch --board B --id N [--to M]\n");
+				return 2;
+			}
+			rc = app::fetchScores(config, a.get("board"), static_cast<uint32_t>(id),
+				static_cast<uint32_t>(to >= 0 ? to : id), !a.has("no-simulate"));
+		} else if ((sub == "simulate" || sub == "refresh") && (id < 0 || a.has("board"))) {
+			rc = sub == "simulate" ? app::simulateScores(config, a.get("board"), id, a.has("redo"))
+				: app::refreshScores(config, a.get("board"), id);
+		} else {
+			std::fprintf(stderr, "apipp: scores fetch, scores simulate or scores refresh (--id needs --board)\n");
+		}
 	}
 	app::log::close();
 	return rc;
@@ -835,7 +877,8 @@ int main(int argc, char** argv)
 	if (command == "version" || all.has("version")) {
 		return app::printVersion();
 	}
-	if (command == "init" || command == "seed" || command == "blacklist") {
+	if (command == "init" || command == "upgrade" || command == "seed" || command == "blacklist" ||
+		command == "scores") {
 		return serviceCommand(command, all);
 	}
 	if (command == "fixture") {

@@ -4,13 +4,24 @@
 
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <string>
+#include <vector>
 
 #include <zlib.h>
+
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 
 #include "db/players.h"
 #include "levels/fixture.h"
 #include "levels/level_list.h"
+#include "scores/ngine.h"
+#include "scores/runs.h"
+#include "util/files.h"
+#include "util/process.h"
 #include "util/utf8.h"
 
 namespace {
@@ -195,14 +206,62 @@ void testFixture()
 	CHECK(levels::fixtureChecksum(bytes).size() == 8);
 }
 
+void testScores()
+{
+	// A level run's score: 90 s, a tick each but the winning one, 2 s a gold.
+	CHECK(scores::levelScore(1, 0) == 5400);
+	CHECK(scores::levelScore(469, 15) == 5400 - 468 + 1800);
+	CHECK(scores::toSixtieths(112.2) == 6732 && scores::toSixtieths(344.833) == 20690);
+	// Unfolded ids: above every replay id, distinct per parent and level.
+	CHECK(scores::unfoldedId(1, 0, 0) == 1000000000000ULL);
+	CHECK(scores::unfoldedId(2, 4294967295U, 24) == 2000000000000ULL + 429496729500ULL + 24);
+	CHECK(scores::unfoldedId(1, 7, 4) + 1 == scores::unfoldedId(1, 8, 0) - 95);
+	scores::Board b;
+	CHECK(scores::parseBoard("story", b) && b == scores::Board::Story);
+	CHECK(!scores::parseBoard("levels", b));
+	CHECK(scores::boardInfo(scores::Board::Userlevel).replays == std::string("level_replays"));
+	CHECK(scores::boardInfo(scores::Board::Episode).levels == 5 && scores::boardInfo(scores::Board::Story).levels == 25);
+}
+
+// runProgram passes arguments through unchanged: this program run again
+// with --echo-args writes what it got.
+void testProcess(const char* self)
+{
+	const std::vector<std::string> args{self, "--echo-args", "", "with space", "quote\"inside", "trailing\\",
+		"back\\\\\"slash", "tab\there", "ünï"};
+	const std::string out = (std::filesystem::temp_directory_path() / "apipp_tests_echo.txt").string();
+	std::string error;
+	const int status = util::runProgram(args, out, error);
+	std::string got;
+	CHECK(status == 0 && util::readFile(out, got));
+	std::string want;
+	for (size_t i = 2; i < args.size(); i++) {
+		want += "[" + args[i] + "]\n";
+	}
+	CHECK(got == want);
+	std::filesystem::remove(out);
+	CHECK(util::runProgram({"apipp-no-such-program-here"}, "", error) != 0);
+}
+
 } // namespace
 
-int main()
+int main(int argc, char** argv)
 {
+	if (argc >= 2 && std::strcmp(argv[1], "--echo-args") == 0) {
+#ifdef _WIN32
+		_setmode(_fileno(stdout), _O_BINARY);
+#endif
+		for (int i = 2; i < argc; i++) {
+			std::printf("[%s]\n", argv[i]);
+		}
+		return 0;
+	}
 	testNames();
 	testUtf8();
 	testLevelList();
 	testFixture();
+	testScores();
+	testProcess(argv[0]);
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures == 0 ? 0 : 1;
 }

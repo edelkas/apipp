@@ -2,9 +2,11 @@
 
 MySQL 8.0.19 or later (the seeding uses row aliases in `INSERT ... ON
 DUPLICATE KEY UPDATE`; tested with MySQL 9.7). `apipp init` creates the
-database (utf8mb4) and the tables below; the schema's version is kept in
-`metadata` (`schema_version`), so later versions can bring an older
-database up to date.
+database (utf8mb4) and the tables below. The schema's version is kept in
+`metadata` (`schema_version`). `apipp upgrade` takes an older database to
+this build's version, one step at a time (version 1 to 2 adds the scores
+and replays tables). The other commands refuse a database at another
+version. `init` creates missing tables only at the current version.
 
 Conventions:
 
@@ -16,9 +18,10 @@ Conventions:
   (invalid bytes become U+FFFD; a level list's author names are cut at 16
   bytes, which can split a character: the partial character is dropped).
 - `scores` columns are denormalized: the count of non-obsolete scores of
-  players not blacklisted, kept up to date (0 until scores are stored).
+  players not blacklisted, kept up to date ([scores.md](scores.md)).
 
-Schema version 1:
+Schema version 2 (version 1 is the same without the scores and replays
+tables).
 
 ## metadata
 
@@ -33,8 +36,9 @@ Keys so far:
 
 | Key | Value |
 |---|---|
-| `schema_version` | `1` |
+| `schema_version` | `2` |
 | `created_at` | when `init` made the tables |
+| `upgraded_at_<version>` | when `upgrade` reached that version |
 | `levels_seeded_at` | when `seed levels` last ran |
 | `levels_fixture_crc32` | the fixture's CRC-32 then (its last 4 bytes, hex) |
 | `seed_userlevels_<mode>_next_page` | the next page `seed userlevels` reads for solo, coop or race (resumes there) |
@@ -139,3 +143,45 @@ whole names; level lists only their first 16 bytes:
 | `player_id` | INT UNSIGNED | primary key; `players` |
 | `timestamp` | DATETIME | when the player was blacklisted |
 | `reason` | VARCHAR(1024) | |
+
+## level_scores, episode_scores, story_scores, userlevel_scores
+
+One row per run ever seen on a board, kept when the player improves
+(`obsolete` instead of a deletion). What fills and updates them:
+[scores.md](scores.md).
+
+| Column | Type | |
+|---|---|---|
+| `id` | INT UNSIGNED (`level_scores`: BIGINT UNSIGNED) | primary key: the server's replay id; an unfolded level run's is made (scores.md) |
+| `player_id` | INT UNSIGNED | `players` |
+| `level_id` / `episode_id` / `story_id` / `userlevel_id` | INT UNSIGNED | the board |
+| `score` | INT NULL | ngine's score, in 60ths of a second; NULL before simulation, or when the run does not win |
+| `og_score` | INT NULL | the server's score, in 60ths (rounded); NULL when unknown (unfolded runs) |
+| `frame_count` | INT UNSIGNED NULL | the run's ticks (ngine) |
+| `gold_count` | INT UNSIGNED NULL | the gold collected (ngine) |
+| `rank` | INT UNSIGNED NULL | 0 is first; NULL for runs off the board (obsolete, no score, blacklisted player) |
+| `tied_rank` | INT UNSIGNED NULL | as `rank`, equal scores sharing one |
+| `obsolete` | BOOLEAN | not the player's best on the board |
+| `engine` | VARCHAR(64) NULL | `ngine <version> <model>` once simulated; with `score` NULL, the simulation failed |
+| `timestamp` | DATETIME | when the run was added |
+| `parent_type` | TINYINT UNSIGNED NULL | `level_scores` only: 1 episode, 2 story, for a run unfolded from one |
+| `parent_id` | INT UNSIGNED NULL | `level_scores` only: that run's replay id |
+
+Indexes: (board, `rank`) for a board in order, (`player_id`, board) for a
+player's runs. Only `score`, `frame_count`, `gold_count`, `engine`,
+`rank`, `tied_rank` and `obsolete` change after a run is added.
+
+Replay ids are per type on the server (a level replay and an episode replay
+can share an id), so the four tables are separate id spaces. Userlevels
+and levels share one: they are both the level type.
+
+## level_replays, episode_replays, story_replays
+
+| Column | Type | |
+|---|---|---|
+| `id` | INT UNSIGNED | primary key: the replay id (the score's `id`) |
+| `data` | MEDIUMBLOB | the replay, zlib-compressed, as `get_replay` sends it after its 16-byte header |
+
+`level_replays` holds the userlevels' replays too. MEDIUMBLOB holds up to
+16 MiB. The game's own limits are far lower: 0x8000 compressed bytes for a
+story, less for the others. Unfolded level runs have no row here.

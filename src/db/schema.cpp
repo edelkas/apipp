@@ -1,6 +1,8 @@
 #include "schema.h"
 
 #include <cstdlib>
+#include <iterator>
+#include <vector>
 
 namespace db {
 
@@ -8,13 +10,15 @@ const char* const kKeySchemaVersion = "schema_version";
 const char* const kKeyCreatedAt = "created_at";
 const char* const kKeyLevelsSeededAt = "levels_seeded_at";
 const char* const kKeyLevelsFixture = "levels_fixture_crc32";
+const char* const kKeyUpgradedAt = "upgraded_at";
 
 namespace {
 
 const char* const kTableOptions = " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4";
 
-// Schema 1. Ids are the official server's. Times are UTC (DATETIME, the
-// session in +00:00). Names are utf8mb4 (what the server sends is cleaned
+// The tables of schema 1 (version 2 adds the scores and replays below).
+// Ids are the official server's. Times are UTC (DATETIME, the session in
+// +00:00). Names are utf8mb4 (what the server sends is cleaned
 // to valid UTF-8 first: a level list cuts author names at 16 bytes, which
 // can split a character).
 const char* const kTables[] = {
@@ -100,10 +104,106 @@ const char* const kTables[] = {
 	" data MEDIUMBLOB NOT NULL)",
 };
 
+// A scores table (schema 2). Ids are the server's replay ids, except a
+// level run unfolded from an episode or story run, which has none: its id
+// is 10^12 * parent_type + 100 * parent_id + the level's place in the
+// parent (docs/database.md), above every replay id. Scores are in 60ths of
+// a second (the time as the game shows it, × 60, rounded): score from
+// ngine, og_score from the server. rank / tied_rank: denormalized (NULL
+// for runs not on the board).
+std::string scoresTable(const char* name, const char* board, const char* boardTable, bool unfolded)
+{
+	std::string sql = std::string("CREATE TABLE IF NOT EXISTS ") + name + " (" +
+		(unfolded ? " id BIGINT UNSIGNED NOT NULL PRIMARY KEY," : " id INT UNSIGNED NOT NULL PRIMARY KEY,") +
+		" player_id INT UNSIGNED NOT NULL," +
+		" " + board + " INT UNSIGNED NOT NULL,"
+		" score INT NULL,"
+		" og_score INT NULL,"
+		" frame_count INT UNSIGNED NULL,"
+		" gold_count INT UNSIGNED NULL,"
+		" `rank` INT UNSIGNED NULL,"
+		" tied_rank INT UNSIGNED NULL,"
+		" obsolete BOOLEAN NOT NULL DEFAULT FALSE,"
+		" engine VARCHAR(64) NULL,"
+		" `timestamp` DATETIME NOT NULL,";
+	if (unfolded) {
+		sql += " parent_type TINYINT UNSIGNED NULL,"
+			" parent_id INT UNSIGNED NULL,";
+	}
+	// The board in rank order; a player's runs on a board.
+	sql += std::string(" INDEX board_rank (") + board + ", `rank`)," +
+		" INDEX player_board (player_id, " + board + ")," +
+		" FOREIGN KEY (player_id) REFERENCES players (id)," +
+		" FOREIGN KEY (" + board + ") REFERENCES " + boardTable + " (id))";
+	return sql;
+}
+
+// Replays: the zlib-compressed replay as the server sends it (after
+// get_replay's 16-byte header). level_replays holds userlevels' too (one
+// replay id space). Unfolded runs have none (their parent's holds them).
+std::string replaysTable(const char* name)
+{
+	return std::string("CREATE TABLE IF NOT EXISTS ") + name + " ("
+		" id INT UNSIGNED NOT NULL PRIMARY KEY,"
+		" data MEDIUMBLOB NOT NULL)";
+}
+
+std::vector<std::string> tablesOfVersion2()
+{
+	return {
+		scoresTable("level_scores", "level_id", "levels", true),
+		scoresTable("episode_scores", "episode_id", "episodes", false),
+		scoresTable("story_scores", "story_id", "stories", false),
+		scoresTable("userlevel_scores", "userlevel_id", "userlevels", false),
+		replaysTable("level_replays"),
+		replaysTable("episode_replays"),
+		replaysTable("story_replays"),
+	};
+}
+
+// Every table of the current schema, in creation order.
+std::vector<std::string> allTables()
+{
+	std::vector<std::string> tables(std::begin(kTables), std::end(kTables));
+	for (const std::string& t : tablesOfVersion2()) {
+		tables.push_back(t);
+	}
+	return tables;
+}
+
+// The steps from each version to the next: steps[v - 1] takes version v to
+// v + 1. Each is a list of statements.
+std::vector<std::vector<std::string>> upgradeSteps()
+{
+	return {
+		tablesOfVersion2(), // 1 -> 2: the scores and replays
+	};
+}
+
+std::string tableName(const std::string& sql)
+{
+	// The name follows "CREATE TABLE IF NOT EXISTS ".
+	std::string name = sql.substr(27);
+	return name.substr(0, name.find(' '));
+}
+
 bool tableExists(Connection& c, const std::string& name)
 {
 	return !c.query("SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = " +
 		c.quote(name)).empty();
+}
+
+// Creates the tables of `statements` that are missing; returns how many.
+int createMissing(Connection& c, const std::vector<std::string>& statements)
+{
+	int created = 0;
+	for (const std::string& sql : statements) {
+		if (!tableExists(c, tableName(sql))) {
+			c.exec(sql + kTableOptions);
+			created++;
+		}
+	}
+	return created;
 }
 
 } // namespace
@@ -126,21 +226,16 @@ int schemaVersion(Connection& c)
 bool createTables(Connection& c, std::string& message)
 {
 	const int version = schemaVersion(c);
-	if (version != 0 && version != kSchemaVersion) {
-		message = "the database holds schema version " + std::to_string(version) + "; this build makes version " +
-			std::to_string(kSchemaVersion);
+	if (version != 0 && version < kSchemaVersion) {
+		message = "the database holds schema version " + std::to_string(version) + ": run apipp upgrade";
 		return false;
 	}
-	int created = 0;
-	for (const char* sql : kTables) {
-		// The name follows "CREATE TABLE IF NOT EXISTS ".
-		std::string name = sql + 27;
-		name = name.substr(0, name.find(' '));
-		if (!tableExists(c, name)) {
-			c.exec(std::string(sql) + kTableOptions);
-			created++;
-		}
+	if (version > kSchemaVersion) {
+		message = "the database holds schema version " + std::to_string(version) + ", newer than this build's (" +
+			std::to_string(kSchemaVersion) + ")";
+		return false;
 	}
+	const int created = createMissing(c, allTables());
 	if (version == 0) {
 		setMetadata(c, kKeySchemaVersion, std::to_string(kSchemaVersion));
 		setMetadata(c, kKeyCreatedAt, c.scalar("SELECT UTC_TIMESTAMP()"));
@@ -151,15 +246,47 @@ bool createTables(Connection& c, std::string& message)
 	return true;
 }
 
+bool upgradeSchema(Connection& c, std::string& message)
+{
+	const int version = schemaVersion(c);
+	if (version == 0) {
+		message = "the database has no API++ schema: run apipp init";
+		return false;
+	}
+	if (version > kSchemaVersion) {
+		message = "the database holds schema version " + std::to_string(version) + ", newer than this build's (" +
+			std::to_string(kSchemaVersion) + ")";
+		return false;
+	}
+	if (version == kSchemaVersion) {
+		message = "the schema is at version " + std::to_string(version) + " already";
+		return true;
+	}
+	const std::vector<std::vector<std::string>> steps = upgradeSteps();
+	for (int v = version; v < kSchemaVersion; v++) {
+		// MySQL commits each CREATE / ALTER on its own: a step that fails
+		// part way leaves the version as it was, and its statements are
+		// written to be run again (IF NOT EXISTS).
+		createMissing(c, steps[static_cast<size_t>(v - 1)]);
+		setMetadata(c, kKeySchemaVersion, std::to_string(v + 1));
+		setMetadata(c, std::string(kKeyUpgradedAt) + "_" + std::to_string(v + 1), c.scalar("SELECT UTC_TIMESTAMP()"));
+	}
+	message = "upgraded the schema from version " + std::to_string(version) + " to " + std::to_string(kSchemaVersion);
+	return true;
+}
+
 void requireSchema(Connection& c)
 {
 	const int version = schemaVersion(c);
 	if (version == 0) {
 		throw Error("the database has no API++ schema: run apipp init first");
 	}
-	if (version != kSchemaVersion) {
-		throw Error("the database holds schema version " + std::to_string(version) + "; this build needs version " +
-			std::to_string(kSchemaVersion));
+	if (version < kSchemaVersion) {
+		throw Error("the database holds schema version " + std::to_string(version) + ": run apipp upgrade");
+	}
+	if (version > kSchemaVersion) {
+		throw Error("the database holds schema version " + std::to_string(version) + ", newer than this build's (" +
+			std::to_string(kSchemaVersion) + ")");
 	}
 }
 

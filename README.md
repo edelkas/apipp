@@ -6,7 +6,10 @@ official server's data. Work in progress. So far:
 - **A MySQL database** (docs/database.md): the official campaign (levels,
   episodes, stories and their maps, from a fixture built into the
   executable), userlevels seeded from the server's level lists, players and
-  their past names, a blacklist.
+  their past names, a blacklist; the leaderboards (docs/scores.md): every
+  run with its replay, rescored by simulating it with ngine, each player's
+  best and the ranks kept up to date, and episode and story runs unfolded
+  into the level runs they hold.
 - **A Steam client** (`src/steam`): logon with a refresh token or a password,
   app ownership tickets, and the session auth tickets N++'s server checks,
   without the Steam client (docs/steam.md).
@@ -17,17 +20,20 @@ official server's data. Work in progress. So far:
 - **The protocol reference** (docs/protocol.md): every request, its answer
   and the server's quirks, checked against the code and the live server.
 
-Planned: keeping the userlevels up to date (the newest pages and a slow
-sweep), scores and replays, scores recomputed from replays with ngine (an
-external binary), a configurable HTTP API.
+Planned: the initial scores seed (a fixture), monitoring the server's
+boards and keeping the userlevels up to date, a configurable HTTP API.
 
 ## Usage
 
 ```
 apipp [--config FILE] init                  create the database and its tables
+apipp [--config FILE] upgrade               an older database's schema to this version's
 apipp [--config FILE] seed levels           the official campaign, from the built-in fixture
 apipp [--config FILE] seed userlevels       every userlevel, from the newest lists (resumable)
-apipp [--config FILE] blacklist --id N [--reason TEXT]
+apipp [--config FILE] blacklist --id N [--reason TEXT]   (or --id N --remove)
+apipp [--config FILE] scores fetch --board B --id N [--to M] [--no-simulate]
+apipp [--config FILE] scores simulate [--board B [--id N]] [--redo]
+apipp [--config FILE] scores refresh [--board B [--id N]]
 apipp version
 apipp fixture build --levels DIR --out FILE the fixture, from the game's NPP/Levels
 ```
@@ -37,7 +43,8 @@ another: a copy of `apipp.example.toml` with the database and the Steam
 account filled in (docs/config.md). `seed userlevels` takes `--mode
 solo|coop|race` and `--restart` (from page 0 again); interrupted, it resumes
 at the page it was on. `seed levels` takes `--fixture FILE` for another
-fixture.
+fixture. The `scores` commands are in docs/scores.md (B: `level`, `episode`,
+`story` or `userlevel`); they run ngine, `[general] ngine` in the config.
 
 ## Building
 
@@ -51,14 +58,17 @@ Visual Studio 2022 or later (C++), and [vcpkg](https://vcpkg.io) (in
 ```
 
 which builds `build\Release\apipp.exe`: x64, every library static (OpenSSL,
-zlib, libcurl with Schannel, MySQL's client, toml++; vcpkg.json), so the one
-file is all there is to deploy. The first build compiles the libraries
+zlib, libcurl with Schannel, MySQL's client, toml++, nlohmann-json;
+vcpkg.json), so the one file is all there is to deploy (with ngine, a
+separate program). Its process code page is UTF-8 (a manifest; Windows 10
+1903 or later). The first build compiles the libraries
 (about 20 minutes, MySQL's client most of it).
 
 ### Linux
 
 CMake 3.21, a C++17 compiler, OpenSSL 3, zlib, the MySQL client library
-(`libmysqlclient-dev`), toml++ (`libtomlplusplus-dev`) and the libcurl
+(`libmysqlclient-dev`), toml++ (`libtomlplusplus-dev`), nlohmann-json
+(`nlohmann-json3-dev`; toml++ and it are fetched when missing) and the libcurl
 runtime (`libcurl.so.4`; its headers come with `npp/`).
 
 ```sh
@@ -115,9 +125,10 @@ server is refused, and mock runs use a placeholder account and ticket.
 | `src/main.cpp` | the CLI |
 | `src/app` | the commands, the config, the log, the Steam account |
 | `src/db` | MySQL: the connection, the schema, players, userlevels |
+| `src/scores` | runs: archiving, ngine, bests, ranks, unfolding |
 | `src/levels` | the level list parser, the levels fixture (and its builder) |
-| `src/util` | files, UTF-8, the progress bar |
+| `src/util` | files, processes, UTF-8, the progress bar |
 | `tests/` | unit tests (`apipp_tests`) |
 | `data/levels.bin` | the levels fixture (docs/fixtures.md) |
 | `npp/` | N++'s code, synced by the reconstruction's `tools/modules/sync_apipp.py`; do not edit here |
-| `docs/` | protocol.md, steam.md, database.md, config.md, fixtures.md |
+| `docs/` | protocol.md, steam.md, database.md, scores.md, config.md, fixtures.md |

@@ -10,23 +10,28 @@
 
 namespace db {
 
-const int kSchemaVersion = 1;
+// 1: the campaign, userlevels, players (0.2.0). 2: scores and replays (0.3.0).
+const int kSchemaVersion = 2;
 
 // Metadata keys.
 extern const char* const kKeySchemaVersion;   // the schema's version
 extern const char* const kKeyCreatedAt;       // when init made the tables (UTC)
 extern const char* const kKeyLevelsSeededAt;  // when seed levels last ran
 extern const char* const kKeyLevelsFixture;   // the fixture's checksum then
+extern const char* const kKeyUpgradedAt;      // upgraded_at_<version>: when upgrade reached it
 
 // Creates the database `name` (utf8mb4) if it does not exist.
 void createDatabase(Connection& c, const std::string& name);
 // Creates the tables that do not exist and records the schema version.
 // Returns false (and changes nothing) when the database holds another
-// schema version.
+// schema version (an older one: run upgradeSchema).
 bool createTables(Connection& c, std::string& message);
+// Takes the database from its version to kSchemaVersion, step by step.
+// False when it has no schema or a newer one.
+bool upgradeSchema(Connection& c, std::string& message);
 // The schema version recorded, 0 if none (no metadata table or no key).
 int schemaVersion(Connection& c);
-// Throws unless the database is at kSchemaVersion (run init first).
+// Throws unless the database is at kSchemaVersion (init or upgrade first).
 void requireSchema(Connection& c);
 
 std::string metadata(Connection& c, const std::string& key);

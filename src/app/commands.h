@@ -7,10 +7,17 @@
 
 #include "app/config.h"
 
+namespace db {
+class Connection;
+}
+
 namespace app {
 
 // init: creates the database and its tables.
 int initDatabase(const Config& config);
+
+// upgrade: takes the database's schema to this build's version.
+int upgradeDatabase(const Config& config);
 
 // seed levels: the official campaign from the levels fixture (the built-in
 // one, or `fixtureFile`).
@@ -21,8 +28,26 @@ int seedLevels(const Config& config, const std::string& fixtureFile);
 // kept in metadata). restart: from page 0 again. mode -1: all three.
 int seedUserlevels(const Config& config, bool restart, int mode);
 
-// blacklist: adds a player to the blacklist (or updates the reason).
-int blacklistPlayer(const Config& config, uint32_t playerId, const std::string& reason);
+// blacklist: adds a player to the blacklist (or updates the reason), or
+// takes them off it (remove); then re-ranks the boards they have runs on.
+int blacklistPlayer(const Config& config, uint32_t playerId, const std::string& reason, bool remove);
+
+// scores fetch: each board from firstId to lastId: its global top 20 from
+// the server, the new runs archived with their replays and players, then
+// (simulate) the board's unsimulated runs simulated and the board brought
+// up to date (docs/scores.md).
+int fetchScores(const Config& config, const std::string& board, uint32_t firstId, uint32_t lastId, bool simulate);
+
+// scores simulate: the runs with a replay and no engine yet (redo: every
+// run with a replay), board by board; board "" for all, id -1 for all.
+int simulateScores(const Config& config, const std::string& board, int64_t id, bool redo);
+
+// scores refresh: the bests, ranks and counts of the boards with runs.
+int refreshScores(const Config& config, const std::string& board, int64_t id);
+
+// Re-ranks every board the player has runs on (one transaction); returns
+// how many.
+int refreshPlayerBoards(db::Connection& c, uint32_t playerId);
 
 // version: the version, build and libraries.
 int printVersion();

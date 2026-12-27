@@ -1,11 +1,12 @@
 cmake_minimum_required(VERSION 3.21)
-project(apipp VERSION 0.2.0 LANGUAGES CXX)
+project(apipp VERSION 0.3.0 LANGUAGES CXX)
 
 # API++: a third-party API server for N++. One executable, `apipp`.
 #
 # Windows: the libraries come from vcpkg (vcpkg.json), static with the
 # static CRT, so the executable stands alone (build.ps1). Linux: the
-# system's OpenSSL 3, zlib, libmysqlclient, toml++ and libcurl runtime.
+# system's OpenSSL 3, zlib, libmysqlclient, toml++, nlohmann-json and libcurl
+# runtime.
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -41,6 +42,17 @@ else()
         FetchContent_MakeAvailable(tomlplusplus)
         set(APIPP_TOML tomlplusplus::tomlplusplus)
     endif()
+endif()
+
+# nlohmann-json (header-only): vcpkg's or the system's, else fetched (v3.12.0).
+find_package(nlohmann_json 3 CONFIG QUIET)
+if(NOT TARGET nlohmann_json::nlohmann_json)
+    include(FetchContent)
+    FetchContent_Declare(nlohmann_json
+        URL https://github.com/nlohmann/json/archive/v3.12.0.tar.gz
+        URL_HASH SHA512=6cc1e86261f8fac21cc17a33da3b6b3c3cd5c116755651642af3c9e99bb3538fd42c1bd50397a77c8fb6821bc62d90e6b91bcdde77a78f58f2416c62fc53b97d)
+    set(JSON_BuildTests OFF CACHE INTERNAL "")
+    FetchContent_MakeAvailable(nlohmann_json)
 endif()
 
 # The MySQL client library: vcpkg's libmysql, else the system's.
@@ -135,6 +147,7 @@ string(REGEX REPLACE "^Source commit: *" "" APIPP_NPP_COMMIT "${APIPP_SYNC_LINE}
 # Everything but main(), shared by apipp and its tests.
 add_library(apipp_core STATIC
     src/app/commands.cpp
+    src/app/score_commands.cpp
     src/app/config.cpp
     src/app/log.cpp
     src/app/steam_account.cpp
@@ -145,12 +158,15 @@ add_library(apipp_core STATIC
     src/levels/fixture.cpp
     src/levels/fixture_build.cpp
     src/levels/level_list.cpp
+    src/scores/ngine.cpp
+    src/scores/runs.cpp
+    src/util/process.cpp
     src/util/progress.cpp
     src/util/utf8.cpp
     ${APIPP_FIXTURE_CPP}
     ${APIPP_BUILD_TIME_CPP})
 add_dependencies(apipp_core apipp_build_time)
-target_link_libraries(apipp_core PUBLIC steamclient npp ${APIPP_MYSQL} ${APIPP_TOML} ZLIB::ZLIB OpenSSL::Crypto)
+target_link_libraries(apipp_core PUBLIC steamclient npp ${APIPP_MYSQL} ${APIPP_TOML} nlohmann_json::nlohmann_json ZLIB::ZLIB OpenSSL::Crypto)
 target_compile_options(apipp_core PRIVATE ${APIPP_WARNINGS})
 target_compile_definitions(apipp_core PUBLIC APIPP_VERSION="${PROJECT_VERSION}" APIPP_NPP_COMMIT="${APIPP_NPP_COMMIT}")
 
@@ -162,6 +178,12 @@ target_compile_options(apipp PRIVATE ${APIPP_WARNINGS})
 add_executable(apipp_tests tests/apipp_tests.cpp)
 target_link_libraries(apipp_tests PRIVATE apipp_core)
 target_compile_options(apipp_tests PRIVATE ${APIPP_WARNINGS})
+
+# Windows: UTF-8 as the process code page (cmake/utf8.manifest).
+if(WIN32)
+    target_sources(apipp PRIVATE cmake/utf8.manifest)
+    target_sources(apipp_tests PRIVATE cmake/utf8.manifest)
+endif()
 
 # The game headers' layout asserts, as above.
 set_source_files_properties(src/levels/fixture_build.cpp PROPERTIES COMPILE_OPTIONS "${APIPP_GAME_WARNINGS}")
