@@ -29,7 +29,7 @@ public:
 	bool isOpen() const { return ssl_ != nullptr; }
 
 private:
-	int fd_ = -1;
+	intptr_t fd_ = -1; // the socket (a Winsock SOCKET or a POSIX descriptor); -1 none
 	SSL_CTX* ctx_ = nullptr;
 	SSL* ssl_ = nullptr;
 };

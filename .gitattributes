@@ -1,0 +1,2 @@
+# The levels fixture: bytes, never line-ending conversion.
+data/*.bin binary

@@ -4,13 +4,11 @@
 #include <chrono>
 #include <cstdio>
 #include <ctime>
-#include <fcntl.h>
-#include <sys/stat.h>
 #include <fstream>
 #include <sstream>
-#include <unistd.h>
 
 #include "transport.h"
+#include "util/files.h"
 
 namespace steam {
 
@@ -45,15 +43,7 @@ bool readHexFile(const std::string& path, std::string& bytes)
 
 void writePrivateHexFile(const std::string& path, const std::string& bytes)
 {
-	const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
-	if (fd < 0) {
-		return;
-	}
-	::fchmod(fd, 0600);
-	const std::string text = hexUpper(bytes) + "\n";
-	const ssize_t written = ::write(fd, text.data(), text.size());
-	(void)written;
-	::close(fd);
+	util::writePrivateFile(path, hexUpper(bytes) + "\n");
 }
 
 // An ownership ticket still good for an hour, for this account and app.

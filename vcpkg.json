@@ -1,0 +1,16 @@
+{
+  "name": "apipp",
+  "version": "0.2.0",
+  "description": "A third-party API for N++ highscore leaderboards",
+  "dependencies": [
+    {
+      "name": "curl",
+      "default-features": false,
+      "features": [ "ssl" ]
+    },
+    "libmysql",
+    "openssl",
+    "tomlplusplus",
+    "zlib"
+  ]
+}

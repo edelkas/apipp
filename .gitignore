@@ -1,3 +1,9 @@
 build-linux/
 build*/
 *.stackdump
+# A local config and what it points at (secrets).
+apipp.toml
+*.token
+*.guard
+*.ownership
+*.log

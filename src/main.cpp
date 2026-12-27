@@ -1,6 +1,14 @@
-// apipp: a third-party API server for N++ (work in progress).
+// apipp: a third-party API server for N++.
 //
-// So far the Steam side and raw server requests, for testing:
+//   apipp [--config FILE] init
+//   apipp [--config FILE] seed levels [--fixture FILE]
+//   apipp [--config FILE] seed userlevels [--restart] [--mode solo|coop|race]
+//   apipp [--config FILE] blacklist --id N [--reason TEXT]
+//   apipp version
+//   apipp fixture build --levels DIR --out FILE
+// The config defaults to apipp.toml in the working directory (docs/config.md).
+//
+// Tools for testing the Steam side and the server (README.md):
 //   apipp steam logon  --steam-id ID [--token-env VAR]
 //   apipp steam login  --steam-id ID --token-out FILE [--username-env VAR] [--password-env VAR] [--guard-file FILE]
 //   apipp steam ticket --steam-id ID --out FILE [--token-env VAR] [--ownership FILE]
@@ -9,12 +17,14 @@
 //   apipp game batch FILE --steam-id ID ...
 //   apipp game REQUEST --server http://127.0.0.1:PORT   (a mock server: no Steam at all)
 // `game` sends requests through N++'s own request code (npp/, src/gameside)
-// on a Steam session kept alive for the run (README.md lists the requests).
+// on a Steam session kept alive for the run.
 //
 // Secrets (refresh tokens, passwords, tickets) are only read from the
-// environment or from files and only written to files (mode 0600); nothing
-// here prints them.
+// config, the environment or files and only written to files (mode 0600);
+// nothing here prints them.
 
+#include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -24,17 +34,20 @@
 #include <map>
 #include <sstream>
 #include <string>
-#include <sys/stat.h>
 #include <vector>
 
 #include <chrono>
 #include <memory>
 #include <thread>
 
+#include "app/commands.h"
+#include "app/config.h"
+#include "app/log.h"
 #include "gameside/gameside.h"
 #include "steam/keeper.h"
 #include "steam/session.h"
 #include "steam/transport.h"
+#include "util/files.h"
 
 extern "C" void SteamAPI_RunCallbacks(); // src/gameside/steam_api.cpp
 
@@ -59,7 +72,8 @@ struct Args {
 Args parseArgs(int argc, char** argv, int from)
 {
 	// Options without a value.
-	static const char* const kFlags[] = {"--debug-curl", "--login", "--no-app-id", "--no-steam-id"};
+	static const char* const kFlags[] = {"--debug-curl", "--login", "--no-app-id", "--no-steam-id", "--restart",
+		"--version", "--help"};
 	Args a;
 	for (int i = from; i < argc; i++) {
 		const std::string arg = argv[i];
@@ -90,29 +104,10 @@ std::string env(const std::string& name)
 	return v == nullptr ? std::string() : std::string(v);
 }
 
-bool readFile(const std::string& path, std::string& out)
-{
-	std::ifstream in(path, std::ios::binary);
-	if (!in) {
-		return false;
-	}
-	std::ostringstream s;
-	s << in.rdbuf();
-	out = s.str();
-	return true;
-}
+bool readFile(const std::string& path, std::string& out) { return util::readFile(path, out); }
 
 // A file only its owner can read, for secrets.
-bool writePrivateFile(const std::string& path, const std::string& data)
-{
-	FILE* f = std::fopen(path.c_str(), "wb");
-	if (f == nullptr) {
-		return false;
-	}
-	chmod(path.c_str(), 0600);
-	const bool ok = std::fwrite(data.data(), 1, data.size(), f) == data.size();
-	return std::fclose(f) == 0 && ok;
-}
+bool writePrivateFile(const std::string& path, const std::string& data) { return util::writePrivateFile(path, data); }
 
 std::string trim(std::string s)
 {
@@ -202,8 +197,12 @@ int steamLogin(const Args& a)
 	const std::string user = env(a.get("username-env", "STEAM_USERNAME_" + std::to_string(steamId)));
 	const std::string password = env(a.get("password-env", "STEAM_PASSWORD_" + std::to_string(steamId)));
 	const std::string out = a.get("token-out");
-	if (steamId == 0 || user.empty() || password.empty() || out.empty()) {
-		return fail("give --steam-id, --token-out, and the account name and password in the environment");
+	// Without --steam-id the variables must be named, and the account the
+	// login gives is reported.
+	if ((steamId == 0 && (!a.has("username-env") || !a.has("password-env"))) || user.empty() || password.empty() ||
+		out.empty()) {
+		return fail("give --token-out, the account name and password in the environment, and --steam-id "
+			"(or name the variables with --username-env and --password-env)");
 	}
 	std::string guard;
 	if (a.has("guard-file")) {
@@ -223,8 +222,11 @@ int steamLogin(const Args& a)
 	if (!session.passwordLogin(user, password, guard, ask, result, error)) {
 		return fail(error);
 	}
-	if (result.steamId != steamId) {
+	if (steamId != 0 && result.steamId != steamId) {
 		return fail("the account name belongs to another Steam ID");
+	}
+	if (steamId == 0) {
+		std::printf("logged in as Steam ID %llu\n", static_cast<unsigned long long>(result.steamId));
 	}
 	if (!writePrivateFile(out, result.refreshToken + "\n")) {
 		return fail("cannot write " + out);
@@ -734,13 +736,119 @@ int runRequest(const std::string& what, const Args& a)
 
 } // namespace
 
+
+namespace {
+
+const char* const kUsage =
+	"usage: apipp [--config FILE] COMMAND\n"
+	"\n"
+	"  init                          create the database and its tables\n"
+	"  seed levels [--fixture FILE]  the official levels, episodes and stories (and their maps)\n"
+	"  seed userlevels [--restart] [--mode solo|coop|race]\n"
+	"                                every userlevel, from the server's newest lists (resumable)\n"
+	"  blacklist --id N [--reason TEXT]\n"
+	"                                blacklist a player\n"
+	"  version                       the version, build and libraries\n"
+	"  fixture build --levels DIR --out FILE\n"
+	"                                make the levels fixture from the game's NPP/Levels\n"
+	"\n"
+	"The config defaults to apipp.toml in the working directory (docs/config.md).\n"
+	"Testing tools: apipp steam ..., apipp get ..., apipp game ... (README.md).\n";
+
+// Loads the config (--config, else apipp.toml) and opens the log.
+bool setUp(const Args& a, app::Config& config)
+{
+	const std::string path = a.get("config", "apipp.toml");
+	std::string error;
+	if (!app::loadConfig(path, config, error)) {
+		std::fprintf(stderr, "apipp: %s\n", error.c_str());
+		return false;
+	}
+	const std::vector<std::string>& names = gameside::requestPathNames();
+	for (const auto& p : config.server.paths) {
+		if (std::find(names.begin(), names.end(), p.first) == names.end()) {
+			std::fprintf(stderr, "apipp: %s: [server.paths] has no request \"%s\"\n", path.c_str(), p.first.c_str());
+			return false;
+		}
+	}
+	if (!app::log::open(config.log.path, app::log::parseLevel(config.log.level),
+			app::log::parseLevel(config.log.consoleLevel), config.log.append, error)) {
+		std::fprintf(stderr, "apipp: %s\n", error.c_str());
+		return false;
+	}
+	return true;
+}
+
+int serviceCommand(const std::string& command, const Args& a)
+{
+	app::Config config;
+	if (!setUp(a, config)) {
+		return 1;
+	}
+	APIPP_LOG_DEBUG("apipp %s: %s", APIPP_VERSION, command.c_str());
+	int rc = 2;
+	if (command == "init") {
+		rc = app::initDatabase(config);
+	} else if (command == "seed" && a.positional.size() >= 2 && a.positional[1] == "levels") {
+		rc = app::seedLevels(config, a.get("fixture"));
+	} else if (command == "seed" && a.positional.size() >= 2 && a.positional[1] == "userlevels") {
+		int mode = -1;
+		const std::string m = a.get("mode");
+		if (m == "solo" || m == "0") {
+			mode = 0;
+		} else if (m == "coop" || m == "1") {
+			mode = 1;
+		} else if (m == "race" || m == "2") {
+			mode = 2;
+		} else if (!m.empty()) {
+			std::fprintf(stderr, "apipp: --mode is solo, coop or race\n");
+			return 2;
+		}
+		rc = app::seedUserlevels(config, a.has("restart"), mode);
+	} else if (command == "seed") {
+		std::fprintf(stderr, "apipp: seed levels or seed userlevels\n");
+	} else if (command == "blacklist") {
+		char* end = nullptr;
+		const std::string id = a.get("id");
+		const unsigned long v = std::strtoul(id.c_str(), &end, 10);
+		if (id.empty() || *end != '\0' || v > 0xffffffffUL) {
+			std::fprintf(stderr, "apipp: blacklist --id N [--reason TEXT]\n");
+			return 2;
+		}
+		rc = app::blacklistPlayer(config, static_cast<uint32_t>(v), a.get("reason"));
+	}
+	app::log::close();
+	return rc;
+}
+
+} // namespace
+
 int main(int argc, char** argv)
 {
+#ifdef _WIN32
+	std::setvbuf(stdout, nullptr, _IONBF, 0); // MSVC has no line buffering; keeps stdout in step with stderr
+#else
 	std::setvbuf(stdout, nullptr, _IOLBF, 0); // keeps stdout in step with stderr in a pipe
-	if (argc >= 2 && std::strcmp(argv[1], "game") == 0) {
-		return gameRequest(parseArgs(argc, argv, 1));
+#endif
+	const Args all = parseArgs(argc, argv, 1);
+	const std::string command = all.positional.empty() ? std::string() : all.positional[0];
+	if (command == "version" || all.has("version")) {
+		return app::printVersion();
 	}
-	if (argc >= 3 && std::strcmp(argv[1], "steam") == 0) {
+	if (command == "init" || command == "seed" || command == "blacklist") {
+		return serviceCommand(command, all);
+	}
+	if (command == "fixture") {
+		if (all.positional.size() < 2 || all.positional[1] != "build" || !all.has("levels") || !all.has("out")) {
+			std::fprintf(stderr, "apipp: fixture build --levels DIR --out FILE\n");
+			return 2;
+		}
+		return app::buildLevelsFixture(all.get("levels"), all.get("out"));
+	}
+	if (command == "game") {
+		return gameRequest(all);
+	}
+	if (command == "steam" && argc >= 3) {
 		const Args a = parseArgs(argc, argv, 3);
 		if (std::strcmp(argv[2], "logon") == 0) {
 			return steamLogon(a);
@@ -752,11 +860,9 @@ int main(int argc, char** argv)
 			return steamTicket(a);
 		}
 	}
-	if (argc >= 2 && std::strcmp(argv[1], "get") == 0) {
-		return serverGet(parseArgs(argc, argv, 1));
+	if (command == "get") {
+		return serverGet(all);
 	}
-	std::fprintf(stderr,
-		"usage: apipp steam logon|login|ticket --steam-id ID ...\n"
-		"       apipp get PATH --steam-id ID --ticket FILE [--user-id N] [--var NAME=VALUE]... --out FILE\n");
-	return 2;
+	std::fprintf(command.empty() || all.has("help") ? stdout : stderr, "%s", kUsage);
+	return command.empty() || all.has("help") ? 0 : 2;
 }

@@ -227,6 +227,10 @@ Quirks (Live):
 - **`my_rank` depends on `qt`:** the same score had `my_rank` 8361 with `qt`
   0 and 2852 with `qt` 1, while the rows around it carry ranks near 8361.
 - Names: up to 26 bytes seen; one non-ASCII.
+- **Boards the game never shows answer too.** The `?` tab's first episode
+  slot (episode 360, levels 1800–1804) held one score; a co-op story slot
+  (story 168) none (Live, 2026-12-27). The game has no episodes in the
+  secret tabs and stories only in solo (API++'s docs/database.md).
 
 What the game does with it (Code, `get_highscore_callback`):
 
@@ -281,7 +285,10 @@ The answer is a level list ([format](#the-level-list)).
 Live:
 
 - **Newest (10):** 500 per page, newest first (ids strictly falling), pages
-  from 0; past the end, a valid empty list. Lifetime 5 s.
+  from 0; past the end, a valid empty list. Lifetime 5 s. On 2026-12-27 the
+  whole of it: solo 214 pages (106,692 levels), co-op 24 (11,506), race 14
+  (6,887); ids 22715 to 147951, published 2015-06-02 to 2026-12-27. About
+  0.5 s a page.
 - Missing `page` means 0; missing `mode` means 0.
 - Modes 0, 1, 2 and 3 all answer (3: one level).
 - Best (7), featured (8), top weekly (9: 57 levels), hardest (11): lists,
@@ -427,7 +434,7 @@ Then `count` records, 0x2c bytes each:
 | 0x00 | u32 | level id |
 | 0x04 | u32 | the author's user id |
 | 0x08 | char[16] | the author's name (not terminated at 16) |
-| 0x18 | i32 | a small count (0–11 seen). Unknown; perhaps the ++ count. |
+| 0x18 | i32 | the ++ (favourite) count: up to 290 over all 125,085 userlevels, 0 for most new ones (Live, 2026-12-27). The game keeps it in RawLevelData +0x10 (`unknown10`). |
 | 0x1c | char[16] | when the level was published, the same format |
 
 Then `count` level blocks:
@@ -439,10 +446,20 @@ Then `count` level blocks:
 | 0x06 | zlib | the level |
 
 The inflated level (Live: always exactly this size) is:
-- a 0xb0-byte header (+0x04 the mode, +0x1e the title, up to 0x20 bytes);
+- a 0xb0-byte header (+0x04 the mode, +0x1e the title: a 0x81-byte field,
+  NUL-terminated unless the title fills it; 4 of 125,085 userlevels fill
+  it, one running on through the author bytes after it. The game copies
+  only the first 0x20 bytes);
 - 966 tile bytes;
 - 40 u16 counts;
 - the entities, 5 bytes each, from 0x4c6.
+
+The counts follow the level block's rule (countLevelRecords): a locked or
+trap door (types 6, 8) is two records, door then switch, and the switch
+types (7, 9) count none; so the size is 0x4c6 + 5 × (the counts' sum + the
+type 6 and 8 counts). All of 3,000 sampled userlevels hold to it (Live,
+2026-12-27). (The game's built-in lists count those switches under their
+own types as well; API++'s fixture writes the block rule.)
 
 The game rejects the whole list for a short block, a bad date or a count
 over 500 (details in the main project's `docs/server.md`).

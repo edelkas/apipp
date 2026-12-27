@@ -1,0 +1,71 @@
+#pragma once
+
+// API++'s settings, from a TOML file (docs/config.md lists every key;
+// apipp.example.toml is a commented example). Secrets may be given in the
+// file or, better, named by environment variable (the *_env keys); the
+// variable wins when both are set.
+
+#include <cstdint>
+#include <map>
+#include <string>
+
+namespace app {
+
+struct Config {
+	struct General {
+		std::string ngine = "ngine"; // the ngine executable (a path, or a name on the PATH)
+	} general;
+
+	struct Database {
+		std::string host = "127.0.0.1";
+		int port = 3306;
+		std::string socket;             // a Unix socket or Windows named pipe instead of TCP (optional)
+		std::string user = "apipp";
+		std::string password;           // or password_env
+		std::string database = "apipp";
+	} database;
+
+	struct Steam {
+		uint64_t steamId = 0;           // 0: the account the login gives (else they must match)
+		std::string username;           // or username_env
+		std::string password;           // or password_env
+		std::string refreshToken;       // or refresh_token_env; skips the password login
+		std::string tokenFile;          // where the password login's refresh token is kept (0600); optional
+		std::string guardFile;          // Steam Guard's machine token (0600); optional
+		std::string ownershipFile;      // the app ownership ticket, reused for weeks (0600); optional
+	} steam;
+
+	struct Log {
+		std::string path = "apipp.log"; // "" for none
+		std::string level = "info";     // error, warning, info, debug
+		std::string consoleLevel = "warning"; // what also goes to stderr ("none" for nothing)
+		bool append = true;             // false: start the file anew on each run
+	} log;
+
+	struct Server {
+		std::string url = "https://dojo.nplusplus.ninja"; // scheme and host (and port)
+		std::string endpoint = "prod/steam";               // the path before each request's own
+		int timeout = 30;               // seconds a request may take
+		int retries = 3;                // more tries for a failed request (not -1337, which re-tickets)
+		int retryDelay = 10;            // seconds between them
+		// Each request's path, by the game's svar name without "server_url_"
+		// (get_scores, get_replay, query_levels, ...): the defaults are the
+		// game's; only the ones given here change.
+		std::map<std::string, std::string> paths;
+	} server;
+
+	struct Userlevels {
+		int newestInterval = 300;       // seconds between reads of each mode's newest page (page 0)
+		int sweepInterval = 3600;       // seconds between reads of one older page, round and round
+		unsigned int firstId = 20000;   // ids below are official levels
+	} userlevels;
+};
+
+// Reads `path` into `config` (keys missing from the file keep their
+// defaults, unknown keys are an error). False with `error` set on failure.
+bool loadConfig(const std::string& path, Config& config, std::string& error);
+
+// The value of `name` in the environment, or "".
+std::string environment(const std::string& name);
+
+} // namespace app

@@ -5,10 +5,19 @@
 #include <cstdlib>
 #include <chrono>
 #include <cstring>
+#include <mutex>
+
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#include <wincrypt.h>
+#else
 #include <netdb.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#endif
 
 #include <openssl/err.h>
 #include <openssl/evp.h>
@@ -19,6 +28,73 @@
 
 namespace steam {
 namespace {
+
+// The few socket calls that differ between Winsock and POSIX.
+#ifdef _WIN32
+typedef SOCKET Socket;
+const Socket kNoSocket = INVALID_SOCKET;
+
+void startSockets()
+{
+	static std::once_flag once;
+	std::call_once(once, [] {
+		WSADATA data;
+		WSAStartup(MAKEWORD(2, 2), &data);
+	});
+}
+
+void closeSocket(Socket s) { ::closesocket(s); }
+
+// Winsock takes the timeouts in milliseconds (0: none).
+void setTimeout(Socket s, int option, int timeoutMs)
+{
+	const DWORD ms = static_cast<DWORD>(timeoutMs);
+	setsockopt(s, SOL_SOCKET, option, reinterpret_cast<const char*>(&ms), sizeof(ms));
+}
+
+std::string socketError() { return "socket error " + std::to_string(WSAGetLastError()); }
+
+// OpenSSL does not read Windows' certificate store: the trusted roots are
+// copied from it into the context's store.
+bool loadSystemCertificates(SSL_CTX* ctx)
+{
+	HCERTSTORE store = CertOpenSystemStoreW(0, L"ROOT");
+	if (store == nullptr) {
+		return false;
+	}
+	X509_STORE* x509 = SSL_CTX_get_cert_store(ctx);
+	int added = 0;
+	for (PCCERT_CONTEXT c = nullptr; (c = CertEnumCertificatesInStore(store, c)) != nullptr;) {
+		const unsigned char* der = c->pbCertEncoded;
+		X509* cert = d2i_X509(nullptr, &der, static_cast<long>(c->cbCertEncoded));
+		if (cert != nullptr) {
+			if (X509_STORE_add_cert(x509, cert) == 1) {
+				added++;
+			}
+			X509_free(cert);
+		}
+	}
+	CertCloseStore(store, 0);
+	ERR_clear_error(); // duplicates are refused with an error; harmless
+	return added > 0;
+}
+#else
+typedef int Socket;
+const Socket kNoSocket = -1;
+
+void startSockets() {}
+void closeSocket(Socket s) { ::close(s); }
+
+void setTimeout(Socket s, int option, int timeoutMs)
+{
+	timeval tv = {timeoutMs / 1000, (timeoutMs % 1000) * 1000};
+	setsockopt(s, SOL_SOCKET, option, &tv, sizeof(tv));
+}
+
+std::string socketError() { return std::strerror(errno); }
+
+bool loadSystemCertificates(SSL_CTX* ctx) { return SSL_CTX_set_default_verify_paths(ctx) == 1; }
+#endif
 
 std::string sslError(const char* what)
 {
@@ -40,8 +116,13 @@ int64_t nowMs()
 
 // Waits until fd is readable (or writable), at most timeoutMs. 1 ready,
 // 0 timeout, -1 error.
-int waitFd(int fd, bool forWrite, int timeoutMs)
+int waitFd(Socket fd, bool forWrite, int timeoutMs)
 {
+#ifdef _WIN32
+	WSAPOLLFD p = {fd, static_cast<SHORT>(forWrite ? POLLOUT : POLLIN), 0};
+	const int r = WSAPoll(&p, 1, timeoutMs);
+	return r < 0 ? -1 : r;
+#else
 	pollfd p = {fd, static_cast<short>(forWrite ? POLLOUT : POLLIN), 0};
 	for (;;) {
 		const int r = ::poll(&p, 1, timeoutMs);
@@ -50,6 +131,7 @@ int waitFd(int fd, bool forWrite, int timeoutMs)
 		}
 		return r < 0 ? -1 : r;
 	}
+#endif
 }
 
 } // namespace
@@ -57,6 +139,7 @@ int waitFd(int fd, bool forWrite, int timeoutMs)
 bool TlsStream::connect(const std::string& host, int port, int timeoutMs, std::string& error)
 {
 	close();
+	startSockets();
 	addrinfo hints = {};
 	hints.ai_family = AF_UNSPEC;
 	hints.ai_socktype = SOCK_STREAM;
@@ -67,21 +150,23 @@ bool TlsStream::connect(const std::string& host, int port, int timeoutMs, std::s
 		error = "cannot resolve " + host + ": " + gai_strerror(rc);
 		return false;
 	}
-	for (addrinfo* a = found; a != nullptr && fd_ < 0; a = a->ai_next) {
-		const int fd = ::socket(a->ai_family, a->ai_socktype, a->ai_protocol);
-		if (fd < 0) {
+	Socket connected = kNoSocket;
+	for (addrinfo* a = found; a != nullptr && connected == kNoSocket; a = a->ai_next) {
+		const Socket fd = ::socket(a->ai_family, a->ai_socktype, a->ai_protocol);
+		if (fd == kNoSocket) {
 			continue;
 		}
-		timeval tv = {timeoutMs / 1000, (timeoutMs % 1000) * 1000};
-		setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-		if (::connect(fd, a->ai_addr, a->ai_addrlen) == 0) {
-			fd_ = fd;
+		setTimeout(fd, SO_SNDTIMEO, timeoutMs);
+		if (::connect(fd, a->ai_addr, static_cast<int>(a->ai_addrlen)) == 0) {
+			connected = fd;
 		} else {
-			::close(fd);
+			closeSocket(fd);
 		}
 	}
 	freeaddrinfo(found);
-	if (fd_ < 0) {
+	fd_ = static_cast<intptr_t>(connected);
+	if (connected == kNoSocket) {
+		fd_ = -1;
 		error = "cannot connect to " + host + ":" + service;
 		return false;
 	}
@@ -94,18 +179,18 @@ bool TlsStream::connect(const std::string& host, int port, int timeoutMs, std::s
 	}
 	SSL_CTX_set_min_proto_version(ctx_, TLS1_2_VERSION);
 	SSL_CTX_set_verify(ctx_, SSL_VERIFY_PEER, nullptr);
-	if (SSL_CTX_set_default_verify_paths(ctx_) != 1) {
+	if (!loadSystemCertificates(ctx_)) {
 		error = sslError("no system certificates");
 		close();
 		return false;
 	}
 	ssl_ = SSL_new(ctx_);
-	SSL_set_fd(ssl_, fd_);
+	// (A Winsock SOCKET fits OpenSSL's int, as OpenSSL itself assumes.)
+	SSL_set_fd(ssl_, static_cast<int>(fd_));
 	SSL_set_tlsext_host_name(ssl_, host.c_str());
 	SSL_set1_host(ssl_, host.c_str()); // the certificate must name the host
 	// The handshake runs blocking, bounded by the socket's timeouts.
-	timeval tv = {timeoutMs / 1000, (timeoutMs % 1000) * 1000};
-	setsockopt(fd_, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+	setTimeout(static_cast<Socket>(fd_), SO_RCVTIMEO, timeoutMs);
 	if (SSL_connect(ssl_) != 1) {
 		error = sslError(("TLS handshake with " + host + " failed").c_str());
 		const long verify = SSL_get_verify_result(ssl_);
@@ -115,8 +200,7 @@ bool TlsStream::connect(const std::string& host, int port, int timeoutMs, std::s
 		close();
 		return false;
 	}
-	timeval none = {0, 0};
-	setsockopt(fd_, SOL_SOCKET, SO_RCVTIMEO, &none, sizeof(none));
+	setTimeout(static_cast<Socket>(fd_), SO_RCVTIMEO, 0);
 	return true;
 }
 
@@ -142,9 +226,9 @@ int TlsStream::read(void* buffer, size_t size, int timeoutMs, std::string& error
 		return -1;
 	}
 	if (SSL_pending(ssl_) == 0) {
-		const int ready = waitFd(fd_, false, timeoutMs);
+		const int ready = waitFd(static_cast<Socket>(fd_), false, timeoutMs);
 		if (ready < 0) {
-			error = std::string("poll: ") + std::strerror(errno);
+			error = "poll: " + socketError();
 			return -1;
 		}
 		if (ready == 0) {
@@ -174,8 +258,8 @@ void TlsStream::close()
 		SSL_CTX_free(ctx_);
 		ctx_ = nullptr;
 	}
-	if (fd_ >= 0) {
-		::close(fd_);
+	if (fd_ != -1) {
+		closeSocket(static_cast<Socket>(fd_));
 		fd_ = -1;
 	}
 }

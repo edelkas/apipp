@@ -1,32 +1,91 @@
-cmake_minimum_required(VERSION 3.16)
-project(apipp VERSION 0.1.0 LANGUAGES CXX)
+cmake_minimum_required(VERSION 3.21)
+project(apipp VERSION 0.2.0 LANGUAGES CXX)
 
-# API++: a third-party API server for N++ (Linux). Work in progress: the
-# Steam client (src/steam) and the game's own request code (npp/, synced
-# from the reconstruction; src/gameside sets it up).
+# API++: a third-party API server for N++. One executable, `apipp`.
+#
+# Windows: the libraries come from vcpkg (vcpkg.json), static with the
+# static CRT, so the executable stands alone (build.ps1). Linux: the
+# system's OpenSSL 3, zlib, libmysqlclient, toml++ and libcurl runtime.
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-if(NOT CMAKE_BUILD_TYPE)
-    set(CMAKE_BUILD_TYPE Release)
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+if(MSVC)
+    # The static CRT, as the x64-windows-static(-release) triplets build with.
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
 endif()
 
 find_package(OpenSSL 3 REQUIRED)
 find_package(ZLIB REQUIRED)
 find_package(Threads REQUIRED)
-# The system's libcurl (the game's request code calls it); its headers are the
-# game's (npp/third_party/curl/include), so no curl development package is needed.
-find_library(APIPP_CURL_LIBRARY NAMES curl libcurl.so.4 REQUIRED)
+
+# toml++ (header-only): vcpkg's or the system's, else fetched (v3.4.0).
+find_package(tomlplusplus CONFIG QUIET)
+if(TARGET tomlplusplus::tomlplusplus)
+    set(APIPP_TOML tomlplusplus::tomlplusplus)
+else()
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(TOMLPP QUIET IMPORTED_TARGET tomlplusplus)
+    endif()
+    if(TOMLPP_FOUND)
+        set(APIPP_TOML PkgConfig::TOMLPP)
+    else()
+        include(FetchContent)
+        FetchContent_Declare(tomlplusplus
+            URL https://github.com/marzer/tomlplusplus/archive/v3.4.0.tar.gz
+            # (the archive vcpkg's port checks, with its hash)
+            URL_HASH SHA512=c227fc8147c9459b29ad24002aaf6ab2c42fac22ea04c1c52b283a0172581ccd4527b33c1931e0ef0d1db6b6a53f9e9882c6d4231c7f3494cf070d0220741aa5)
+        FetchContent_MakeAvailable(tomlplusplus)
+        set(APIPP_TOML tomlplusplus::tomlplusplus)
+    endif()
+endif()
+
+# The MySQL client library: vcpkg's libmysql, else the system's.
+find_package(unofficial-libmysql CONFIG QUIET)
+if(TARGET unofficial::libmysql::libmysql)
+    set(APIPP_MYSQL unofficial::libmysql::libmysql)
+else()
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(MYSQLCLIENT REQUIRED IMPORTED_TARGET mysqlclient)
+    set(APIPP_MYSQL PkgConfig::MYSQLCLIENT)
+endif()
+
+# libcurl, which the game's request code calls (with the game's own curl
+# headers, npp/third_party/curl/include). Windows: vcpkg's static library
+# (Schannel). Linux: the system's runtime, no development package needed.
+if(WIN32)
+    find_package(CURL CONFIG REQUIRED)
+    set(APIPP_CURL CURL::libcurl)
+else()
+    find_library(APIPP_CURL NAMES curl libcurl.so.4 REQUIRED)
+endif()
+
+if(MSVC)
+    add_compile_options(/utf-8 /EHsc /MP)
+    add_compile_definitions(_CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN)
+    set(APIPP_WARNINGS /W4)
+    set(APIPP_GAME_WARNINGS /W3 /wd4996)
+else()
+    set(APIPP_WARNINGS -Wall -Wextra)
+    set(APIPP_GAME_WARNINGS -Wall -Wextra -Wno-invalid-offsetof -Wno-unused-parameter)
+endif()
 
 # Steam: logon, ownership tickets, session auth tickets.
 add_library(steamclient STATIC
     src/steam/cm.cpp
     src/steam/keeper.cpp
     src/steam/session.cpp
-    src/steam/transport.cpp)
+    src/steam/transport.cpp
+    src/util/files.cpp)
 target_include_directories(steamclient PUBLIC src)
 target_link_libraries(steamclient PUBLIC OpenSSL::SSL OpenSSL::Crypto ZLIB::ZLIB Threads::Threads)
-target_compile_options(steamclient PRIVATE -Wall -Wextra)
+if(WIN32)
+    target_link_libraries(steamclient PUBLIC ws2_32 crypt32)
+endif()
+target_compile_options(steamclient PRIVATE ${APIPP_WARNINGS})
 
 # The game's code, unchanged (npp/SYNC.md). tinyxml_impl.cpp includes the
 # other TinyXML sources.
@@ -35,17 +94,74 @@ list(FILTER NPP_SOURCES EXCLUDE REGEX "/third_party/tinyxml/(tinyxml|tinyxmlpars
 add_library(npp STATIC ${NPP_SOURCES}
     src/gameside/platform.cpp
     src/gameside/steam_api.cpp)
-target_include_directories(npp PUBLIC npp npp/third_party/curl/include src)
-target_compile_definitions(npp PUBLIC NPP_GAME_VERSION=2026)
-target_link_libraries(npp PUBLIC ${APIPP_CURL_LIBRARY} Threads::Threads ${CMAKE_DL_LIBS})
-# The reconstruction is warning-clean on MSVC, not under GCC's -Wall.
-set_source_files_properties(${NPP_SOURCES} PROPERTIES COMPILE_OPTIONS "-w")
-# Our side includes the game headers: their layout asserts use offsetof on
-# classes GCC calls non-standard-layout.
+# The game's headers first: its curl headers before any other curl's.
+target_include_directories(npp BEFORE PUBLIC npp npp/third_party/curl/include)
+target_include_directories(npp PUBLIC src)
+target_compile_definitions(npp PUBLIC NPP_GAME_VERSION=2026 CURL_STATICLIB)
+target_link_libraries(npp PUBLIC ${APIPP_CURL} Threads::Threads ${CMAKE_DL_LIBS})
+# The reconstruction is warning-clean on MSVC x86, not under every compiler.
+if(MSVC)
+    set_source_files_properties(${NPP_SOURCES} PROPERTIES COMPILE_OPTIONS "/w")
+else()
+    set_source_files_properties(${NPP_SOURCES} PROPERTIES COMPILE_OPTIONS "-w")
+endif()
+# Our side includes the game headers (their layout asserts use offsetof on
+# classes GCC calls non-standard-layout).
 set_source_files_properties(src/gameside/platform.cpp src/gameside/steam_api.cpp PROPERTIES
-    COMPILE_OPTIONS "-Wall;-Wextra;-Wno-invalid-offsetof;-Wno-unused-parameter")
+    COMPILE_OPTIONS "${APIPP_GAME_WARNINGS}")
+
+# The levels fixture (data/levels.bin, `apipp fixture build`), built in.
+set(APIPP_FIXTURE ${CMAKE_CURRENT_SOURCE_DIR}/data/levels.bin)
+set(APIPP_FIXTURE_CPP ${CMAKE_CURRENT_BINARY_DIR}/levels_fixture.cpp)
+if(EXISTS ${APIPP_FIXTURE})
+    set(APIPP_FIXTURE_DEPENDS ${APIPP_FIXTURE})
+endif()
+add_custom_command(OUTPUT ${APIPP_FIXTURE_CPP}
+    COMMAND ${CMAKE_COMMAND} -DINPUT=${APIPP_FIXTURE} -DOUTPUT=${APIPP_FIXTURE_CPP} -DNAME=apipp_levels_fixture
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed.cmake
+    DEPENDS ${APIPP_FIXTURE_DEPENDS} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed.cmake
+    COMMENT "Building the levels fixture in")
+
+# The build's time, written at every build.
+set(APIPP_BUILD_TIME_CPP ${CMAKE_CURRENT_BINARY_DIR}/build_time.cpp)
+add_custom_target(apipp_build_time
+    COMMAND ${CMAKE_COMMAND} -DOUTPUT=${APIPP_BUILD_TIME_CPP} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/build_time.cmake
+    BYPRODUCTS ${APIPP_BUILD_TIME_CPP})
+
+# The reconstruction commit the game's code comes from.
+file(STRINGS npp/SYNC.md APIPP_SYNC_LINE REGEX "^Source commit: ")
+string(REGEX REPLACE "^Source commit: *" "" APIPP_NPP_COMMIT "${APIPP_SYNC_LINE}")
+
+# Everything but main(), shared by apipp and its tests.
+add_library(apipp_core STATIC
+    src/app/commands.cpp
+    src/app/config.cpp
+    src/app/log.cpp
+    src/app/steam_account.cpp
+    src/db/connection.cpp
+    src/db/players.cpp
+    src/db/schema.cpp
+    src/db/userlevels.cpp
+    src/levels/fixture.cpp
+    src/levels/fixture_build.cpp
+    src/levels/level_list.cpp
+    src/util/progress.cpp
+    src/util/utf8.cpp
+    ${APIPP_FIXTURE_CPP}
+    ${APIPP_BUILD_TIME_CPP})
+add_dependencies(apipp_core apipp_build_time)
+target_link_libraries(apipp_core PUBLIC steamclient npp ${APIPP_MYSQL} ${APIPP_TOML} ZLIB::ZLIB OpenSSL::Crypto)
+target_compile_options(apipp_core PRIVATE ${APIPP_WARNINGS})
+target_compile_definitions(apipp_core PUBLIC APIPP_VERSION="${PROJECT_VERSION}" APIPP_NPP_COMMIT="${APIPP_NPP_COMMIT}")
 
 add_executable(apipp src/main.cpp)
-target_link_libraries(apipp PRIVATE steamclient npp)
-target_compile_options(apipp PRIVATE -Wall -Wextra)
-target_compile_definitions(apipp PRIVATE APIPP_VERSION="${PROJECT_VERSION}")
+target_link_libraries(apipp PRIVATE apipp_core)
+target_compile_options(apipp PRIVATE ${APIPP_WARNINGS})
+
+# Unit tests (no network, no database): build/Release/apipp_tests.
+add_executable(apipp_tests tests/apipp_tests.cpp)
+target_link_libraries(apipp_tests PRIVATE apipp_core)
+target_compile_options(apipp_tests PRIVATE ${APIPP_WARNINGS})
+
+# The game headers' layout asserts, as above.
+set_source_files_properties(src/levels/fixture_build.cpp PROPERTIES COMPILE_OPTIONS "${APIPP_GAME_WARNINGS}")

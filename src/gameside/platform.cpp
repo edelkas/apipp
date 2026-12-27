@@ -60,7 +60,11 @@ public:
 		const auto now = std::chrono::system_clock::now();
 		const std::time_t t = std::chrono::system_clock::to_time_t(now);
 		std::tm local = {};
+#ifdef _WIN32
+		localtime_s(&local, &t);
+#else
 		localtime_r(&t, &local);
+#endif
 		out = rsblsb::SystemTime();
 		out.year = static_cast<short>(local.tm_year + 1900);
 		out.month = static_cast<signed char>(local.tm_mon + 1);
@@ -101,6 +105,14 @@ bool UserProfile::saveToFile(unsigned int, int)
 
 namespace gameside {
 
+const std::vector<std::string>& requestPathNames()
+{
+	static const std::vector<std::string> names = {"login", "query_levels", "search_levels", "query_episodes",
+		"submit_score", "submit_level", "get_replay", "get_scores", "get_favourites", "get_level", "get_episode",
+		"ftnpp", "plusplus", "unplusplus", "track", "untrack", "follow_user", "unfollow_user", "flag_level_episode"};
+	return names;
+}
+
 void init(const Settings& settings)
 {
 	rsblsb::setDefaultStateVars();
@@ -138,7 +150,8 @@ void init(const Settings& settings)
 	svars.setString("replay_server_name", "https://s3.amazonaws.com/s3.nplusplus.org/", 0x40);
 	svars.setInt("server_retry_amt", 32, 0x40);
 	for (const auto& p : kPaths) {
-		svars.setString(p[0], p[1], 0x40);
+		auto custom = settings.paths.find(std::string(p[0]).substr(11)); // without "server_url_"
+		svars.setString(p[0], custom == settings.paths.end() ? p[1] : custom->second.c_str(), 0x40);
 	}
 	svars.setInt("net_http_timeout_time", settings.timeoutSeconds, 0x40);
 	svars.setBool("sys_debug_curl", settings.debugCurl, 0);

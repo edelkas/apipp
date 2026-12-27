@@ -386,10 +386,10 @@ bool CMConnection::waitFor(uint32_t emsg, CMMessage& message, int timeoutMs, std
 		}
 		if (m.emsg == EMsgClientLoggedOff) {
 			int eresult = 0;
-			ProtoReader r(m.body);
-			while (r.next()) {
-				if (r.field() == 1) {
-					eresult = r.int32();
+			ProtoReader reader(m.body);
+			while (reader.next()) {
+				if (reader.field() == 1) {
+					eresult = reader.int32();
 				}
 			}
 			error = std::string("Steam logged us off: ") + eresultName(eresult) + " (" + std::to_string(eresult) + ")";

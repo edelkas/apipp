@@ -1,0 +1,93 @@
+# The configuration
+
+A TOML file: `apipp.toml` in the working directory, or `--config FILE`.
+`apipp.example.toml` is a commented copy with every default. Every key is
+optional; an unknown section or key is an error (a typo would otherwise go
+unnoticed).
+
+Secrets can be written in the file or named by environment variable with
+the `_env` keys (`password_env = "APIPP_DB_PASSWORD"`); a variable that is
+set wins over the value in the file.
+
+## [general]
+
+| Key | Default | |
+|---|---|---|
+| `ngine` | `"ngine"` | the ngine executable: a path, or a name on the PATH |
+
+## [database]
+
+| Key | Default | |
+|---|---|---|
+| `host` | `"127.0.0.1"` | |
+| `port` | `3306` | |
+| `socket` | `""` | a Unix socket or Windows named pipe instead of TCP |
+| `user` | `"apipp"` | |
+| `password` / `password_env` | | |
+| `name` | `"apipp"` | the database (`init` creates it) |
+
+## [steam]
+
+The account the server requests are made as. It must own N++.
+
+| Key | Default | |
+|---|---|---|
+| `steam_id` | none | its SteamID64 (integer or string). When set, a token or login for another account is refused |
+| `username` / `username_env` | | the account name, for the password login |
+| `password` / `password_env` | | |
+| `refresh_token` / `refresh_token_env` | | a refresh token: logs on without the password |
+| `token_file` | `""` | where the password login's refresh token is kept (0600 on Linux) and read from on later runs |
+| `guard_file` | `""` | Steam Guard's machine token, if the account has e-mail codes |
+| `ownership_file` | `""` | the app ownership ticket, reused while it is valid (about 3 weeks) |
+
+Where the refresh token comes from, in order: `refresh_token`(`_env`), then
+`token_file`, then a password login (which writes `token_file` when it is
+set). A token from `token_file` that no longer works is replaced by a new
+login. Steam Guard codes are asked for on the terminal when Steam wants one.
+
+Requests need a live Steam session: a ticket stops working about 30 s after
+its session closes (docs/steam.md). API++ keeps one open while it runs, and
+making a ticket ends the account's previous one, so do not use the account
+for anything else at the same time.
+
+## [log]
+
+| Key | Default | |
+|---|---|---|
+| `path` | `"apipp.log"` | `""` for none |
+| `level` | `"info"` | `error`, `warning`, `info` or `debug`: what goes to the file |
+| `console_level` | `"warning"` | what also goes to stderr; `none` for nothing |
+| `append` | `true` | `false`: a new file each run |
+
+Lines: `2026-12-27 04:50:12.345 INFO  seed userlevels: solo page 3: ...`
+(UTC). The log never holds secrets or server answers (an error page can echo
+the ticket).
+
+## [server]
+
+| Key | Default | |
+|---|---|---|
+| `url` | `"https://dojo.nplusplus.ninja"` | scheme and host (a third-party server's, say) |
+| `endpoint` | `"prod/steam"` | the path before every request's |
+| `timeout` | `30` | seconds a request may take (the game's svar net_http_timeout_time) |
+| `retries` | `3` | more tries for a failed request (a -1337 is retried by the game's own code, with a new ticket) |
+| `retry_delay` | `10` | seconds between tries |
+
+`[server.paths]`: a request's path, if a server moves it, by the game's
+name without `server_url_`: `login`, `query_levels`, `search_levels`,
+`query_episodes`, `submit_score`, `submit_level`, `get_replay`,
+`get_scores`, `get_favourites`, `get_level`, `get_episode`, `ftnpp`,
+`plusplus`, `unplusplus`, `track`, `untrack`, `follow_user`,
+`unfollow_user`, `flag_level_episode`. The defaults are the game's
+(docs/protocol.md).
+
+## [userlevels]
+
+| Key | Default | |
+|---|---|---|
+| `newest_interval` | `300` | seconds between reads of each mode's newest page (page 0) |
+| `sweep_interval` | `3600` | seconds between reads of one older page, cycling through them all (names and ++ counts change) |
+| `first_id` | `20000` | ids below are official levels |
+
+`seed userlevels` reads page after page without waiting; the intervals are
+for keeping the table up to date afterwards (not implemented yet).

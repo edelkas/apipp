@@ -1,0 +1,66 @@
+# API++'s configuration (docs/config.md describes every key). Copy it to
+# apipp.toml (the default; or give --config FILE) and fill in the database
+# and the Steam account. Every key is optional: what is left out keeps the
+# default shown here.
+#
+# Secrets (passwords, a refresh token) may be written here, or better named
+# by environment variable with the *_env keys (the variable wins when both
+# are set). Keep this file private when it holds them.
+
+[general]
+# The ngine executable (a path, or a name on the PATH).
+ngine = "ngine"
+
+[database]
+host = "127.0.0.1"
+port = 3306
+# socket = ""                # a Unix socket or Windows named pipe instead of TCP
+user = "apipp"
+# password = ""
+password_env = "APIPP_DB_PASSWORD"
+name = "apipp"
+
+[steam]
+# The SteamID64 of the account the requests are made as (it must own N++).
+# Optional: when set, a login or token for another account is refused.
+# steam_id = "7656119xxxxxxxxxx"
+# The account's name and password, for a refresh token when there is none.
+# username = ""
+username_env = "APIPP_STEAM_USERNAME"
+# password = ""
+password_env = "APIPP_STEAM_PASSWORD"
+# A refresh token instead (it skips the password login).
+# refresh_token_env = "APIPP_STEAM_TOKEN"
+# Where the password login's refresh token is kept (0600), so later runs
+# log on with it instead of logging in again. Recommended.
+token_file = "apipp-steam.token"
+# Steam Guard's machine token (0600), if the account uses e-mail codes.
+# guard_file = "apipp-steam.guard"
+# The app ownership ticket (0600), reused for its 3 weeks.
+ownership_file = "apipp-steam.ownership"
+
+[log]
+path = "apipp.log"           # "" for none
+level = "info"               # error, warning, info, debug
+console_level = "warning"    # what also goes to stderr; "none" for nothing
+append = true                # false: a new file each run
+
+[server]
+url = "https://dojo.nplusplus.ninja"
+endpoint = "prod/steam"
+timeout = 30                 # seconds a request may take
+retries = 3                  # more tries for a failed request
+retry_delay = 10             # seconds between them
+
+# The requests' paths, if a server moves them (the game's names, without
+# "server_url_"): login, query_levels, search_levels, query_episodes,
+# submit_score, submit_level, get_replay, get_scores, get_favourites,
+# get_level, get_episode, ftnpp, plusplus, unplusplus, track, untrack,
+# follow_user, unfollow_user, flag_level_episode.
+[server.paths]
+# get_scores = "get_scores"
+
+[userlevels]
+newest_interval = 300        # seconds between reads of each mode's newest page
+sweep_interval = 3600        # seconds between reads of one older page, round and round
+first_id = 20000             # ids below are official levels

@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -27,7 +28,13 @@ struct Settings {
 	std::string endpoint = "prod/steam";                       // server_endpoint
 	int timeoutSeconds = 5;                                    // net_http_timeout_time (the game's default)
 	bool debugCurl = false;                                    // sys_debug_curl: the game's request log
+	// Request paths in place of the game's, by svar name without
+	// "server_url_" (requestPathNames lists them).
+	std::map<std::string, std::string> paths;
 };
+
+// The names Settings::paths takes: login, query_levels, search_levels, ...
+const std::vector<std::string>& requestPathNames();
 
 // Sets the svars the requests read, the caches' stand-ins, and starts the
 // game's HTTP worker.

@@ -3,6 +3,10 @@
 A third-party API for N++ focused on highscore leaderboards, built from the
 official server's data. Work in progress. So far:
 
+- **A MySQL database** (docs/database.md): the official campaign (levels,
+  episodes, stories and their maps, from a fixture built into the
+  executable), userlevels seeded from the server's level lists, players and
+  their past names, a blacklist.
 - **A Steam client** (`src/steam`): logon with a refresh token or a password,
   app ownership tickets, and the session auth tickets N++'s server checks,
   without the Steam client (docs/steam.md).
@@ -13,19 +17,57 @@ official server's data. Work in progress. So far:
 - **The protocol reference** (docs/protocol.md): every request, its answer
   and the server's quirks, checked against the code and the live server.
 
-Planned: a MySQL database seeded from the official server and kept up to
-date by a gentle scraper, scores recomputed from replays with ngine (an
-external binary), a configurable HTTP API, a TOML config.
+Planned: keeping the userlevels up to date (the newest pages and a slow
+sweep), scores and replays, scores recomputed from replays with ngine (an
+external binary), a configurable HTTP API.
 
-## Building (Linux)
+## Usage
 
-Needs CMake 3.16, a C++17 compiler, OpenSSL 3, zlib and the libcurl
+```
+apipp [--config FILE] init                  create the database and its tables
+apipp [--config FILE] seed levels           the official campaign, from the built-in fixture
+apipp [--config FILE] seed userlevels       every userlevel, from the newest lists (resumable)
+apipp [--config FILE] blacklist --id N [--reason TEXT]
+apipp version
+apipp fixture build --levels DIR --out FILE the fixture, from the game's NPP/Levels
+```
+
+The config is `apipp.toml` in the working directory unless `--config` names
+another: a copy of `apipp.example.toml` with the database and the Steam
+account filled in (docs/config.md). `seed userlevels` takes `--mode
+solo|coop|race` and `--restart` (from page 0 again); interrupted, it resumes
+at the page it was on. `seed levels` takes `--fixture FILE` for another
+fixture.
+
+## Building
+
+### Windows
+
+Visual Studio 2022 or later (C++), and [vcpkg](https://vcpkg.io) (in
+`%USERPROFILE%\vcpkg`, or `VCPKG_ROOT`). Then:
+
+```powershell
+.\build.ps1
+```
+
+which builds `build\Release\apipp.exe`: x64, every library static (OpenSSL,
+zlib, libcurl with Schannel, MySQL's client, toml++; vcpkg.json), so the one
+file is all there is to deploy. The first build compiles the libraries
+(about 20 minutes, MySQL's client most of it).
+
+### Linux
+
+CMake 3.21, a C++17 compiler, OpenSSL 3, zlib, the MySQL client library
+(`libmysqlclient-dev`), toml++ (`libtomlplusplus-dev`) and the libcurl
 runtime (`libcurl.so.4`; its headers come with `npp/`).
 
 ```sh
 cmake -S . -B build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build-linux
 ```
+
+The levels fixture (`data/levels.bin`) is built in when it is there; without
+it, `seed levels` needs `--fixture FILE`.
 
 ## Testing tools
 
@@ -37,7 +79,7 @@ tokens, tickets or answers are 0600.
 | Command | Does |
 |---|---|
 | `apipp steam logon --steam-id ID` | logs on with the refresh token, reports the session |
-| `apipp steam login --steam-id ID --token-out FILE` | gets a new refresh token with the password (asks for a Steam Guard code on stdin if needed) |
+| `apipp steam login --steam-id ID --token-out FILE` | gets a new refresh token with the password (asks for a Steam Guard code on stdin if needed); without `--steam-id`, name the variables (`--username-env`, `--password-env`) and it reports the account |
 | `apipp steam ticket --steam-id ID --out FILE [--ownership FILE]` | makes a ticket (it stops working soon after the program exits) |
 | `apipp get PATH --steam-id ID --ticket FILE --var k=v ... --out FILE` | one hand-built GET |
 | `apipp game REQUEST --steam-id ID [--ownership FILE]` | one request through the game's code on a live session |
@@ -71,5 +113,11 @@ server is refused, and mock runs use a placeholder account and ticket.
 | `src/steam` | the Steam client (CM over WebSocket, logon, tickets, TicketKeeper) |
 | `src/gameside` | the game's collaborators: svars, OpSys, Steamworks stand-in, request driver |
 | `src/main.cpp` | the CLI |
+| `src/app` | the commands, the config, the log, the Steam account |
+| `src/db` | MySQL: the connection, the schema, players, userlevels |
+| `src/levels` | the level list parser, the levels fixture (and its builder) |
+| `src/util` | files, UTF-8, the progress bar |
+| `tests/` | unit tests (`apipp_tests`) |
+| `data/levels.bin` | the levels fixture (docs/fixtures.md) |
 | `npp/` | N++'s code, synced by the reconstruction's `tools/modules/sync_apipp.py`; do not edit here |
-| `docs/` | protocol.md, steam.md |
+| `docs/` | protocol.md, steam.md, database.md, config.md, fixtures.md |
