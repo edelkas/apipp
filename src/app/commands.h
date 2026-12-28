@@ -49,6 +49,23 @@ int refreshScores(const Config& config, const std::string& board, int64_t id);
 // how many.
 int refreshPlayerBoards(db::Connection& c, uint32_t playerId);
 
+// seed players: the players of a players fixture (docs/fixtures.md): new
+// ones added, missing names set, cut names completed; a name that differs
+// from the current one is kept as an alias.
+int seedPlayers(const Config& config, const std::string& fixtureFile);
+
+// seed scores: the runs of a scores fixture not in the database yet (and
+// replays missing for known runs); nothing is replaced or simulated.
+int seedScores(const Config& config, const std::string& fixtureFile);
+
+// scores status: a summary of the scores and replays tables.
+int printScoresStatus(const Config& config);
+
+// fixture players / fixture scores: the fixtures from an archive database
+// (raw_players; raw_scores and raw_demos).
+int buildPlayersFixture(const Config& config, const std::string& sourceDb, const std::string& out);
+int buildScoresFixture(const Config& config, const std::string& sourceDb, const std::string& out);
+
 // version: the version, build and libraries.
 int printVersion();
 

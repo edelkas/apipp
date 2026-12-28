@@ -17,7 +17,11 @@ const BoardInfo kBoards[] = {
 	{Board::Userlevel, "userlevel", "userlevel_scores", "userlevel_id", "level_replays", "userlevels", 0, 1},
 };
 
-const size_t kRunsPerNgine = 100;    // replays per ngine call (the command line stays short)
+// A run's score for picking a player's best: ngine's once simulated (NULL if
+// it did not win), else the server's (an archived run without a replay).
+const char* const kEffectiveScore = "CASE WHEN engine IS NULL THEN og_score ELSE score END";
+
+const size_t kRunsPerNgine = 100;   // replays per ngine call (the command line stays short)
 const size_t kReplaysPerInsert = 50; // blobs per INSERT
 
 template <typename T>
@@ -296,13 +300,18 @@ void Keeper::unfold(Board board, uint32_t boardId, uint64_t runId, uint32_t play
 		const uint32_t level = boardId * static_cast<uint32_t>(b.levels) + static_cast<uint32_t>(k);
 		const uint64_t id = unfoldedId(parentType, static_cast<uint32_t>(runId), static_cast<int>(k));
 		const bool exists = !c_.query("SELECT 1 FROM level_scores WHERE id = " + std::to_string(id)).empty();
-		const std::string best = c_.scalar("SELECT MAX(score) FROM level_scores WHERE level_id = " +
-			std::to_string(level) + " AND player_id = " + std::to_string(playerId) + " AND id <> " + std::to_string(id));
+		// The player's best there (effective score), and their best scored run:
+		// a tie with a run ngine never scored still verifies that play.
+		const db::Row best = c_.query(std::string("SELECT MAX(") + kEffectiveScore + "), MAX(score) FROM level_scores " +
+			"WHERE level_id = " + std::to_string(level) + " AND player_id = " + std::to_string(playerId) + " AND id <> " +
+			std::to_string(id)).at(0);
+		const bool beats = !best[0] || score > std::stoll(*best[0]) ||
+			(score == std::stoll(*best[0]) && (!best[1] || std::stoll(*best[1]) < score));
 		const std::string fields = "score = " + std::to_string(score) + ", frame_count = " + std::to_string(frames) +
 			", gold_count = " + std::to_string(s.gold) + ", engine = " + c_.quote(engine);
 		if (exists) {
 			c_.exec("UPDATE level_scores SET " + fields + " WHERE id = " + std::to_string(id));
-		} else if (best.empty() || score > std::stoll(best)) {
+		} else if (beats) {
 			c_.exec("INSERT INTO level_scores (id, player_id, level_id, score, og_score, frame_count, gold_count, engine, "
 				"`timestamp`, parent_type, parent_id) VALUES (" + std::to_string(id) + "," + std::to_string(playerId) + "," +
 				std::to_string(level) + "," + std::to_string(score) + ",NULL," + std::to_string(frames) + "," +
@@ -323,10 +332,16 @@ void Keeper::refreshBoard(Board board, uint32_t boardId)
 	const BoardInfo& b = boardInfo(board);
 	const std::string t = b.scores;
 	const std::string where = std::string(b.column) + " = " + std::to_string(boardId);
-	// One run per player is not obsolete: their best (the highest score, the
-	// lowest id among equal ones; runs with no score come last).
-	c_.exec("UPDATE " + t + " s JOIN (SELECT id, ROW_NUMBER() OVER (PARTITION BY player_id ORDER BY score IS NULL, "
-		"score DESC, id) AS n FROM " + t + " WHERE " + where + ") w ON w.id = s.id SET s.obsolete = (w.n > 1)");
+	// One run per player is not obsolete: their best by the effective score
+	// (runs with none come last). A run not simulated, such as an archived one
+	// without a replay, counts with the server's score: when it is the best,
+	// the player is not ranked there. Among equal ones, a scored run comes
+	// first (the same play, verified, as an unfolded run often is), then the
+	// lowest id.
+	const std::string e = std::string("(") + kEffectiveScore + ")";
+	c_.exec("UPDATE " + t + " s JOIN (SELECT id, ROW_NUMBER() OVER (PARTITION BY player_id ORDER BY " + e +
+		" IS NULL, " + e + " DESC, score IS NULL, id) AS n FROM " + t + " WHERE " + where +
+		") w ON w.id = s.id SET s.obsolete = (w.n > 1)");
 	// The ranks: the bests of players not blacklisted, by score, ties by id
 	// (rank) or sharing one (tied_rank); NULL for the rest.
 	c_.exec("UPDATE " + t + " s LEFT JOIN (SELECT id, ROW_NUMBER() OVER (ORDER BY score DESC, id) - 1 AS r, "

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(apipp VERSION 0.3.0 LANGUAGES CXX)
+project(apipp VERSION 0.4.0 LANGUAGES CXX)
 
 # API++: a third-party API server for N++. One executable, `apipp`.
 #
@@ -146,6 +146,7 @@ string(REGEX REPLACE "^Source commit: *" "" APIPP_NPP_COMMIT "${APIPP_SYNC_LINE}
 
 # Everything but main(), shared by apipp and its tests.
 add_library(apipp_core STATIC
+    src/app/archive_commands.cpp
     src/app/commands.cpp
     src/app/score_commands.cpp
     src/app/config.cpp
@@ -155,11 +156,13 @@ add_library(apipp_core STATIC
     src/db/players.cpp
     src/db/schema.cpp
     src/db/userlevels.cpp
+    src/fixtures/fixtures.cpp
     src/levels/fixture.cpp
     src/levels/fixture_build.cpp
     src/levels/level_list.cpp
     src/scores/ngine.cpp
     src/scores/runs.cpp
+    src/util/bytes.cpp
     src/util/process.cpp
     src/util/progress.cpp
     src/util/utf8.cpp

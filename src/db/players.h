@@ -44,4 +44,39 @@ struct NameDecision {
 };
 NameDecision decideName(bool hasName, const std::string& current, bool currentTruncated, const SeenName& seen);
 
+// -- seed players: names from an archive (a players fixture) --------------------------
+
+// What a fixture's name does to a player (docs/fixtures.md): the current
+// name prevails; a different fixture name becomes an alias unless it is
+// one already. A cut current name that the fixture name starts with is
+// completed; no name (or "") in the fixture only makes sure the row exists.
+enum class SeedAction {
+	None,      // nothing to do
+	Insert,    // a new player, with the name (or none)
+	SetName,   // the player had no name
+	Complete,  // the whole name in place of the cut one (no alias)
+	Confirm,   // the cut name is the whole name: clear the flag
+	Alias,     // keep the name; archive the fixture's as an alias
+};
+SeedAction decideSeedName(bool exists, bool hasName, const std::string& current, bool currentTruncated,
+	bool fixtureNamed, const std::string& fixtureName, bool aliasKnown);
+
+struct SeedPlayer {
+	uint32_t id = 0;
+	bool named = false;
+	std::string name;
+};
+
+struct SeedStats {
+	int added = 0;      // new players (named or not)
+	int named = 0;      // players who had no name
+	int completed = 0;  // cut names completed
+	int confirmed = 0;  // cut names that were whole
+	int aliases = 0;    // fixture names archived as aliases
+	int unchanged = 0;
+};
+
+// Applies a batch of fixture players (one transaction is the caller's).
+void seedNames(Connection& c, const std::vector<SeedPlayer>& players, SeedStats& stats);
+
 } // namespace db

@@ -745,6 +745,8 @@ const char* const kUsage =
 	"  init                          create the database and its tables\n"
 	"  upgrade                       take the database's schema to this version's\n"
 	"  seed levels [--fixture FILE]  the official levels, episodes and stories (and their maps)\n"
+	"  seed players --fixture FILE   players and names from a players fixture\n"
+	"  seed scores --fixture FILE    runs and replays from a scores fixture (not simulated)\n"
 	"  seed userlevels [--restart] [--mode solo|coop|race]\n"
 	"                                every userlevel, from the server's newest lists (resumable)\n"
 	"  blacklist --id N [--reason TEXT] | --id N --remove\n"
@@ -753,12 +755,16 @@ const char* const kUsage =
 	"                                the boards' global top 20: new runs, replays, players, simulated\n"
 	"  scores simulate [--board B [--id N]] [--redo]\n"
 	"                                simulate the runs not simulated yet (--redo: all) with ngine\n"
+	"  scores status                 a summary of the scores and replays\n"
 	"  scores refresh [--board B [--id N]]\n"
 	"                                recompute the bests, ranks and score counts\n"
 	"                                (B: level, episode, story or userlevel)\n"
 	"  version                       the version, build and libraries\n"
 	"  fixture build --levels DIR --out FILE\n"
 	"                                make the levels fixture from the game's NPP/Levels\n"
+	"  fixture players|scores --source-db NAME --out FILE\n"
+	"                                make a players / scores fixture from an archive database\n"
+	"                                (raw_players; raw_scores and raw_demos: an inne dump)\n"
 	"\n"
 	"The config defaults to apipp.toml in the working directory (docs/config.md).\n"
 	"Testing tools: apipp steam ..., apipp get ..., apipp game ... (README.md).\n";
@@ -826,8 +832,16 @@ int serviceCommand(const std::string& command, const Args& a)
 			return 2;
 		}
 		rc = app::seedUserlevels(config, a.has("restart"), mode);
+	} else if (command == "seed" && a.positional.size() >= 2 &&
+		(a.positional[1] == "players" || a.positional[1] == "scores")) {
+		if (!a.has("fixture")) {
+			std::fprintf(stderr, "apipp: seed %s --fixture FILE\n", a.positional[1].c_str());
+			return 2;
+		}
+		rc = a.positional[1] == "players" ? app::seedPlayers(config, a.get("fixture"))
+			: app::seedScores(config, a.get("fixture"));
 	} else if (command == "seed") {
-		std::fprintf(stderr, "apipp: seed levels or seed userlevels\n");
+		std::fprintf(stderr, "apipp: seed levels, players, scores or userlevels\n");
 	} else if (command == "blacklist") {
 		char* end = nullptr;
 		const std::string id = a.get("id");
@@ -837,6 +851,14 @@ int serviceCommand(const std::string& command, const Args& a)
 			return 2;
 		}
 		rc = app::blacklistPlayer(config, static_cast<uint32_t>(v), a.get("reason"), a.has("remove"));
+	} else if (command == "fixture") {
+		const std::string what = a.positional.size() >= 2 ? a.positional[1] : std::string();
+		if ((what != "players" && what != "scores") || !a.has("source-db") || !a.has("out")) {
+			std::fprintf(stderr, "apipp: fixture players|scores --source-db NAME --out FILE\n");
+			return 2;
+		}
+		rc = what == "players" ? app::buildPlayersFixture(config, a.get("source-db"), a.get("out"))
+			: app::buildScoresFixture(config, a.get("source-db"), a.get("out"));
 	} else if (command == "scores") {
 		const std::string sub = a.positional.size() >= 2 ? a.positional[1] : std::string();
 		int64_t id = -1;
@@ -845,7 +867,9 @@ int serviceCommand(const std::string& command, const Args& a)
 			std::fprintf(stderr, "apipp: --id and --to are ids (0 and up)\n");
 			return 2;
 		}
-		if (sub == "fetch") {
+		if (sub == "status") {
+			rc = app::printScoresStatus(config);
+		} else if (sub == "fetch") {
 			if (!a.has("board") || id < 0 || (to >= 0 && to < id)) {
 				std::fprintf(stderr, "apipp: scores fetch --board B --id N [--to M]\n");
 				return 2;
@@ -856,7 +880,7 @@ int serviceCommand(const std::string& command, const Args& a)
 			rc = sub == "simulate" ? app::simulateScores(config, a.get("board"), id, a.has("redo"))
 				: app::refreshScores(config, a.get("board"), id);
 		} else {
-			std::fprintf(stderr, "apipp: scores fetch, scores simulate or scores refresh (--id needs --board)\n");
+			std::fprintf(stderr, "apipp: scores status, fetch, simulate or refresh (--id needs --board)\n");
 		}
 	}
 	app::log::close();
@@ -879,6 +903,9 @@ int main(int argc, char** argv)
 	}
 	if (command == "init" || command == "upgrade" || command == "seed" || command == "blacklist" ||
 		command == "scores") {
+		return serviceCommand(command, all);
+	}
+	if (command == "fixture" && all.positional.size() >= 2 && all.positional[1] != "build") {
 		return serviceCommand(command, all);
 	}
 	if (command == "fixture") {

@@ -5,7 +5,7 @@ DUPLICATE KEY UPDATE`; tested with MySQL 9.7). `apipp init` creates the
 database (utf8mb4) and the tables below. The schema's version is kept in
 `metadata` (`schema_version`). `apipp upgrade` takes an older database to
 this build's version, one step at a time (version 1 to 2 adds the scores
-and replays tables). The other commands refuse a database at another
+and replays tables; 2 to 3 lets an alias's `replaced_at` be NULL). The other commands refuse a database at another
 version. `init` creates missing tables only at the current version.
 
 Conventions:
@@ -20,8 +20,8 @@ Conventions:
 - `scores` columns are denormalized: the count of non-obsolete scores of
   players not blacklisted, kept up to date ([scores.md](scores.md)).
 
-Schema version 2 (version 1 is the same without the scores and replays
-tables).
+Schema version 3. Version 2 had `aliases.replaced_at` NOT NULL; version 1
+had no scores and replays tables.
 
 ## metadata
 
@@ -36,7 +36,7 @@ Keys so far:
 
 | Key | Value |
 |---|---|
-| `schema_version` | `2` |
+| `schema_version` | `3` |
 | `created_at` | when `init` made the tables |
 | `upgraded_at_<version>` | when `upgrade` reached that version |
 | `levels_seeded_at` | when `seed levels` last ran |
@@ -44,6 +44,8 @@ Keys so far:
 | `seed_userlevels_<mode>_next_page` | the next page `seed userlevels` reads for solo, coop or race (resumes there) |
 | `seed_userlevels_<mode>_max_id` | the newest id when that mode's seeding began (for the progress bar) |
 | `seed_userlevels_<mode>_done_at` | when that mode's seeding reached the end |
+| `players_seeded_at`, `players_fixture_crc32` | when `seed players` last ran, and its fixture's CRC-32 |
+| `scores_seeded_at`, `scores_fixture_crc32` | when `seed scores` last ran, and its fixture's CRC-32 |
 
 ## stories, episodes, levels
 
@@ -122,7 +124,7 @@ list, or when blacklisted.
 | `id` | INT UNSIGNED | auto-increment |
 | `player_id` | INT UNSIGNED | `players` |
 | `name` | VARCHAR(64) | a name the player had |
-| `replaced_at` | DATETIME | when a new name replaced it |
+| `replaced_at` | DATETIME NULL | when a new name replaced it; NULL when unknown (a name from a players fixture) |
 
 **How names are followed** (db/players.cpp, `decideName`). Score lists show
 whole names; level lists only their first 16 bytes:
@@ -135,6 +137,9 @@ whole names; level lists only their first 16 bytes:
 | a whole name | the same | no change (a truncated flag is cleared) |
 | a whole name | a cut name it starts with | the whole name stored, no alias (the same name, now complete) |
 | a whole name | anything else | a new name: the old one archived |
+
+`seed players` follows its own rules: the stored name prevails over an
+archive's ([fixtures.md](fixtures.md#seed-players)).
 
 ## blacklist
 

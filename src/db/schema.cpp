@@ -11,6 +11,10 @@ const char* const kKeyCreatedAt = "created_at";
 const char* const kKeyLevelsSeededAt = "levels_seeded_at";
 const char* const kKeyLevelsFixture = "levels_fixture_crc32";
 const char* const kKeyUpgradedAt = "upgraded_at";
+const char* const kKeyPlayersSeededAt = "players_seeded_at";
+const char* const kKeyPlayersFixture = "players_fixture_crc32";
+const char* const kKeyScoresSeededAt = "scores_seeded_at";
+const char* const kKeyScoresFixture = "scores_fixture_crc32";
 
 namespace {
 
@@ -35,12 +39,13 @@ const char* const kTables[] = {
 	" name VARCHAR(64) NULL,"
 	" name_truncated BOOLEAN NOT NULL DEFAULT FALSE)",
 
-	// Names players had before, archived when they change.
+	// Names players had before, archived when they change. replaced_at: NULL
+	// when unknown (a name from a fixture; schema 3).
 	"CREATE TABLE IF NOT EXISTS aliases ("
 	" id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,"
 	" player_id INT UNSIGNED NOT NULL,"
 	" name VARCHAR(64) NOT NULL,"
-	" replaced_at DATETIME NOT NULL,"
+	" replaced_at DATETIME NULL,"
 	" FOREIGN KEY (player_id) REFERENCES players (id))",
 
 	"CREATE TABLE IF NOT EXISTS blacklist ("
@@ -177,6 +182,7 @@ std::vector<std::vector<std::string>> upgradeSteps()
 {
 	return {
 		tablesOfVersion2(), // 1 -> 2: the scores and replays
+		{"ALTER TABLE aliases MODIFY replaced_at DATETIME NULL"}, // 2 -> 3: an alias's time can be unknown
 	};
 }
 
@@ -265,9 +271,15 @@ bool upgradeSchema(Connection& c, std::string& message)
 	const std::vector<std::vector<std::string>> steps = upgradeSteps();
 	for (int v = version; v < kSchemaVersion; v++) {
 		// MySQL commits each CREATE / ALTER on its own: a step that fails
-		// part way leaves the version as it was, and its statements are
-		// written to be run again (IF NOT EXISTS).
-		createMissing(c, steps[static_cast<size_t>(v - 1)]);
+		// part way leaves the version as it was, and its statements can
+		// run again (CREATE TABLE IF NOT EXISTS, an ALTER to the same end).
+		for (const std::string& sql : steps[static_cast<size_t>(v - 1)]) {
+			if (sql.compare(0, 27, "CREATE TABLE IF NOT EXISTS ") == 0) {
+				createMissing(c, {sql});
+			} else {
+				c.exec(sql);
+			}
+		}
 		setMetadata(c, kKeySchemaVersion, std::to_string(v + 1));
 		setMetadata(c, std::string(kKeyUpgradedAt) + "_" + std::to_string(v + 1), c.scalar("SELECT UTC_TIMESTAMP()"));
 	}

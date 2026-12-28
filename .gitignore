@@ -7,3 +7,5 @@ apipp.toml
 *.guard
 *.ownership
 *.log
+# Database dumps (they hold player names).
+/*.sql

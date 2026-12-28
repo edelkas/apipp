@@ -16,6 +16,7 @@
 #endif
 
 #include "db/players.h"
+#include "fixtures/fixtures.h"
 #include "levels/fixture.h"
 #include "levels/level_list.h"
 #include "scores/ngine.h"
@@ -206,6 +207,63 @@ void testFixture()
 	CHECK(levels::fixtureChecksum(bytes).size() == 8);
 }
 
+void testSeedNames()
+{
+	using db::SeedAction;
+	const std::string cut16 = "abcdefghijklmnop";
+	// New players, with or without a name.
+	CHECK(db::decideSeedName(false, false, "", false, true, "name", false) == SeedAction::Insert);
+	CHECK(db::decideSeedName(false, false, "", false, false, "", false) == SeedAction::Insert);
+	// A known player without a name gets it; an empty fixture name does nothing.
+	CHECK(db::decideSeedName(true, false, "", false, true, "name", false) == SeedAction::SetName);
+	CHECK(db::decideSeedName(true, false, "", false, true, "", false) == SeedAction::None);
+	// The same name: nothing, or the cut flag cleared.
+	CHECK(db::decideSeedName(true, true, "name", false, true, "name", false) == SeedAction::None);
+	CHECK(db::decideSeedName(true, true, cut16, true, true, cut16, false) == SeedAction::Confirm);
+	// A cut name the fixture's starts with is completed.
+	CHECK(db::decideSeedName(true, true, cut16, true, true, cut16 + "qrs", false) == SeedAction::Complete);
+	// Otherwise the current name prevails; the fixture's becomes an alias once.
+	CHECK(db::decideSeedName(true, true, "current", false, true, "older", false) == SeedAction::Alias);
+	CHECK(db::decideSeedName(true, true, "current", false, true, "older", true) == SeedAction::None);
+	CHECK(db::decideSeedName(true, true, cut16, false, true, cut16 + "qrs", false) == SeedAction::Alias);
+	CHECK(db::decideSeedName(true, true, cut16, true, true, "zzz", false) == SeedAction::Alias);
+	// Case counts (the comparison is by bytes).
+	CHECK(db::decideSeedName(true, true, "Name", false, true, "name", false) == SeedAction::Alias);
+}
+
+void testArchiveFixtures()
+{
+	std::vector<fixtures::FixturePlayer> players = {{7, true, "seven"}, {9, false, ""}, {12, true, ""}};
+	const std::string pb = fixtures::writePlayers(players);
+	std::vector<fixtures::FixturePlayer> pback;
+	std::string error;
+	CHECK(fixtures::readPlayers(pb, pback, error));
+	CHECK(pback.size() == 3 && pback[0].name == "seven" && !pback[1].named && pback[2].named && pback[2].name.empty());
+	std::string damaged = pb;
+	damaged[17] ^= 1;
+	CHECK(!fixtures::readPlayers(damaged, pback, error));
+
+	std::vector<fixtures::FixtureScore> scores(4);
+	scores[0] = {0, 500, 7, 3, true, 6000, true, std::string("\x78\x9c\x03\x00\x00\x00\x00\x01", 8)};
+	scores[1] = {0, 400, 9, 3, true, 6100, false, ""};
+	scores[2] = {2, 50, 7, 0, true, 9000, false, ""};
+	scores[3] = {0, 300, 12, 1, false, 0, false, ""};
+	const std::string sb = fixtures::writeScores(scores);
+	std::vector<fixtures::FixtureScore> sback;
+	CHECK(fixtures::readScores(sb, sback, error));
+	CHECK(sback.size() == 4);
+	// Sorted: type, board, best first.
+	CHECK(sback[0].id == 300 && !sback[0].hasOgScore);
+	CHECK(sback[1].id == 400 && sback[2].id == 500 && sback[2].hasReplay && sback[2].replay.size() == 8);
+	CHECK(sback[3].board == 2 && sback[3].ogScore == 9000);
+	const fixtures::ScoresSummary sum = fixtures::summarize(sback);
+	CHECK(sum.scores[0] == 3 && sum.replays[0] == 1 && sum.scores[2] == 1 && sum.scores[3] == 0);
+	damaged = sb;
+	damaged[damaged.size() - 10] ^= 1;
+	CHECK(!fixtures::readScores(damaged, sback, error));
+	CHECK(!fixtures::readScores(pb, sback, error)); // a players fixture is not a scores fixture
+}
+
 void testScores()
 {
 	// A level run's score: 90 s, a tick each but the winning one, 2 s a gold.
@@ -261,6 +319,8 @@ int main(int argc, char** argv)
 	testLevelList();
 	testFixture();
 	testScores();
+	testSeedNames();
+	testArchiveFixtures();
 	testProcess(argv[0]);
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures == 0 ? 0 : 1;

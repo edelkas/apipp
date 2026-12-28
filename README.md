@@ -9,7 +9,8 @@ official server's data. Work in progress. So far:
   their past names, a blacklist; the leaderboards (docs/scores.md): every
   run with its replay, rescored by simulating it with ngine, each player's
   best and the ranks kept up to date, and episode and story runs unfolded
-  into the level runs they hold.
+  into the level runs they hold; players and scores seeded from an
+  archive (fixtures).
 - **A Steam client** (`src/steam`): logon with a refresh token or a password,
   app ownership tickets, and the session auth tickets N++'s server checks,
   without the Steam client (docs/steam.md).
@@ -20,7 +21,7 @@ official server's data. Work in progress. So far:
 - **The protocol reference** (docs/protocol.md): every request, its answer
   and the server's quirks, checked against the code and the live server.
 
-Planned: the initial scores seed (a fixture), monitoring the server's
+Planned: monitoring the server's
 boards and keeping the userlevels up to date, a configurable HTTP API.
 
 ## Usage
@@ -30,12 +31,16 @@ apipp [--config FILE] init                  create the database and its tables
 apipp [--config FILE] upgrade               an older database's schema to this version's
 apipp [--config FILE] seed levels           the official campaign, from the built-in fixture
 apipp [--config FILE] seed userlevels       every userlevel, from the newest lists (resumable)
+apipp [--config FILE] seed players --fixture FILE   players and names from a players fixture
+apipp [--config FILE] seed scores --fixture FILE    runs and replays from a scores fixture
 apipp [--config FILE] blacklist --id N [--reason TEXT]   (or --id N --remove)
 apipp [--config FILE] scores fetch --board B --id N [--to M] [--no-simulate]
 apipp [--config FILE] scores simulate [--board B [--id N]] [--redo]
 apipp [--config FILE] scores refresh [--board B [--id N]]
+apipp [--config FILE] scores status
 apipp version
 apipp fixture build --levels DIR --out FILE the fixture, from the game's NPP/Levels
+apipp [--config FILE] fixture players|scores --source-db NAME --out FILE
 ```
 
 The config is `apipp.toml` in the working directory unless `--config` names
@@ -127,8 +132,10 @@ server is refused, and mock runs use a placeholder account and ticket.
 | `src/db` | MySQL: the connection, the schema, players, userlevels |
 | `src/scores` | runs: archiving, ngine, bests, ranks, unfolding |
 | `src/levels` | the level list parser, the levels fixture (and its builder) |
+| `src/fixtures` | the players and scores fixtures |
 | `src/util` | files, processes, UTF-8, the progress bar |
 | `tests/` | unit tests (`apipp_tests`) |
 | `data/levels.bin` | the levels fixture (docs/fixtures.md) |
+| `data/players.bin`, `data/scores.bin` | the players and scores fixtures (docs/fixtures.md) |
 | `npp/` | N++'s code, synced by the reconstruction's `tools/modules/sync_apipp.py`; do not edit here |
 | `docs/` | protocol.md, steam.md, database.md, scores.md, config.md, fixtures.md |

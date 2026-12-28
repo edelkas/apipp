@@ -412,3 +412,190 @@ int refreshPlayerBoards(db::Connection& c, uint32_t playerId)
 }
 
 } // namespace app
+
+// -- scores status ---------------------------------------------------------------------
+
+namespace app {
+
+namespace {
+
+long long asNumber(const std::optional<std::string>& v) { return v ? std::stoll(*v) : 0; }
+
+std::string withCommas(long long n)
+{
+	std::string digits = std::to_string(n < 0 ? -n : n);
+	for (int i = static_cast<int>(digits.size()) - 3; i > 0; i -= 3) {
+		digits.insert(static_cast<size_t>(i), ",");
+	}
+	return (n < 0 ? "-" : "") + digits;
+}
+
+std::string percent(long long part, long long whole)
+{
+	if (whole == 0) {
+		return "-";
+	}
+	char text[16];
+	std::snprintf(text, sizeof(text), "%.1f%%", 100.0 * static_cast<double>(part) / static_cast<double>(whole));
+	return text;
+}
+
+} // namespace
+
+int printScoresStatus(const Config& config)
+{
+	try {
+		db::Connection c;
+		openCurrent(config, c);
+		std::printf("Scores in %s (schema %d)\n\n", config.database.database.c_str(), db::kSchemaVersion);
+
+		// One row per board type (level runs unfolded from episodes and
+		// stories apart: they have no replay of their own).
+		struct Line {
+			std::string label;
+			long long v[13] = {};
+		};
+		std::vector<Line> lines;
+		for (const BoardInfo& b : {scores::boardInfo(Board::Level), scores::boardInfo(Board::Episode),
+				 scores::boardInfo(Board::Story), scores::boardInfo(Board::Userlevel)}) {
+			for (int unfolded = 0; unfolded < (b.board == Board::Level ? 2 : 1); unfolded++) {
+				const std::string where = b.board != Board::Level ? "TRUE"
+					: unfolded ? "s.parent_type IS NOT NULL" : "s.parent_type IS NULL";
+				const std::vector<db::Row> rows = c.query(std::string("SELECT COUNT(*), SUM(r.id IS NOT NULL), "
+					"SUM(s.engine IS NOT NULL), SUM(s.score IS NOT NULL), SUM(s.engine IS NOT NULL AND s.score IS NULL), "
+					"SUM(r.id IS NOT NULL AND s.engine IS NULL), SUM(s.og_score IS NOT NULL), SUM(s.score = s.og_score), "
+					"SUM(s.score > s.og_score), SUM(s.score < s.og_score), SUM(s.obsolete), SUM(s.`rank` IS NOT NULL), "
+					"COUNT(DISTINCT s.") + b.column + ") FROM " + b.scores + " s LEFT JOIN " + b.replays +
+					" r ON r.id = s.id WHERE " + where);
+				Line l;
+				l.label = std::string(b.name) + (unfolded ? " (unfolded)" : "");
+				for (int k = 0; k < 13; k++) {
+					l.v[k] = asNumber(rows[0][static_cast<size_t>(k)]);
+				}
+				lines.push_back(l);
+			}
+		}
+		const char* const heads[] = {"runs", "replays", "simulated", "scored", "failed", "pending", "og_score",
+			"agree", "ngine >", "ngine <", "obsolete", "ranked", "boards"};
+		std::printf("%-19s", "");
+		for (const char* h : heads) {
+			std::printf(" %10s", h);
+		}
+		std::printf("\n");
+		Line total;
+		total.label = "total";
+		for (const Line& l : lines) {
+			std::printf("%-19s", l.label.c_str());
+			for (int k = 0; k < 13; k++) {
+				std::printf(" %10s", withCommas(l.v[k]).c_str());
+				total.v[k] += l.v[k];
+			}
+			std::printf("\n");
+		}
+		std::printf("%-19s", total.label.c_str());
+		for (int k = 0; k < 12; k++) {
+			std::printf(" %10s", withCommas(total.v[k]).c_str());
+		}
+		std::printf("\n\n");
+		std::printf("  simulated: has an engine; scored: won in ngine; failed: simulated, no win; pending: has a replay,\n"
+			"  not simulated yet; agree / ngine > / ngine <: ngine's score against the server's (og_score).\n\n");
+
+		// Simulation coverage and agreement.
+		const long long withReplay = total.v[1], simulatedWithReplay = total.v[1] - total.v[5];
+		const long long compared = total.v[7] + total.v[8] + total.v[9];
+		std::printf("Runs with a replay simulated: %s of %s (%s). Runs without a replay (never simulated): %s.\n",
+			withCommas(simulatedWithReplay).c_str(), withCommas(withReplay).c_str(),
+			percent(simulatedWithReplay, withReplay).c_str(),
+			withCommas(total.v[0] - total.v[1] - lines[1].v[0]).c_str());
+		std::printf("Scored runs with a server score: %s; ngine agrees on %s (%s).\n", withCommas(compared).c_str(),
+			withCommas(total.v[7]).c_str(), percent(total.v[7], compared).c_str());
+		const std::vector<db::Row> far = c.query("SELECT "
+			"(SELECT COUNT(*) FROM level_scores WHERE ABS(score - og_score) > 60) + "
+			"(SELECT COUNT(*) FROM episode_scores WHERE ABS(score - og_score) > 60) + "
+			"(SELECT COUNT(*) FROM story_scores WHERE ABS(score - og_score) > 60) + "
+			"(SELECT COUNT(*) FROM userlevel_scores WHERE ABS(score - og_score) > 60), "
+			"(SELECT COUNT(*) FROM level_scores WHERE engine IS NOT NULL AND score IS NULL AND og_score IS NOT NULL) + "
+			"(SELECT COUNT(*) FROM episode_scores WHERE engine IS NOT NULL AND score IS NULL AND og_score IS NOT NULL) + "
+			"(SELECT COUNT(*) FROM story_scores WHERE engine IS NOT NULL AND score IS NULL AND og_score IS NOT NULL) + "
+			"(SELECT COUNT(*) FROM userlevel_scores WHERE engine IS NOT NULL AND score IS NULL AND og_score IS NOT NULL)");
+		std::printf("Off by more than 1 s: %s; on the server's boards but no win in ngine: %s.\n\n",
+			withCommas(asNumber(far[0][0])).c_str(), withCommas(asNumber(far[0][1])).c_str());
+
+		// The unfolded runs, by parent.
+		for (const db::Row& r : c.query("SELECT parent_type, COUNT(*), SUM(NOT obsolete), SUM(`rank` IS NOT NULL), "
+				"COUNT(DISTINCT parent_id), SUM(`rank` = 0) FROM level_scores WHERE parent_type IS NOT NULL GROUP BY 1")) {
+			std::printf("Unfolded from %s runs: %s level runs from %s parents; %s are a player's best, %s ranked, %s "
+				"first on their level.\n", asNumber(r[0]) == 1 ? "episode" : "story", withCommas(asNumber(r[1])).c_str(),
+				withCommas(asNumber(r[4])).c_str(), withCommas(asNumber(r[2])).c_str(), withCommas(asNumber(r[3])).c_str(),
+				withCommas(asNumber(r[5])).c_str());
+		}
+
+		// Engines.
+		std::map<std::string, long long> engines;
+		for (const BoardInfo& b : {scores::boardInfo(Board::Level), scores::boardInfo(Board::Episode),
+				 scores::boardInfo(Board::Story), scores::boardInfo(Board::Userlevel)}) {
+			for (const db::Row& r : c.query(std::string("SELECT engine, COUNT(*) FROM ") + b.scores +
+					" WHERE engine IS NOT NULL GROUP BY engine")) {
+				engines[r[0].value_or("?")] += asNumber(r[1]);
+			}
+		}
+		std::printf("Engines:%s", engines.empty() ? " none yet\n" : "\n");
+		for (const auto& e : engines) {
+			std::printf("  %-28s %s runs\n", e.first.c_str(), withCommas(e.second).c_str());
+		}
+
+		// Replays.
+		std::printf("Replays:\n");
+		for (const char* t : {"level_replays", "episode_replays", "story_replays"}) {
+			const std::vector<db::Row> r = c.query(std::string("SELECT COUNT(*), COALESCE(SUM(LENGTH(data)), 0), "
+				"COALESCE(MAX(LENGTH(data)), 0) FROM ") + t);
+			std::printf("  %-16s %9s, %8.1f MB (largest %s bytes)\n", t, withCommas(asNumber(r[0][0])).c_str(),
+				static_cast<double>(asNumber(r[0][1])) / 1e6, withCommas(asNumber(r[0][2])).c_str());
+		}
+
+		// Boards.
+		std::printf("Boards with runs (with ranked runs) of all:\n");
+		for (const BoardInfo& b : {scores::boardInfo(Board::Level), scores::boardInfo(Board::Episode),
+				 scores::boardInfo(Board::Story), scores::boardInfo(Board::Userlevel)}) {
+			const std::vector<db::Row> r = c.query(std::string("SELECT COUNT(*), SUM(scores > 0), MAX(scores), "
+				"(SELECT COUNT(DISTINCT ") + b.column + ") FROM " + b.scores + ") FROM " + b.boards);
+			std::printf("  %-10s %9s (%s) of %s; the longest board ranks %s\n", b.name,
+				withCommas(asNumber(r[0][3])).c_str(), withCommas(asNumber(r[0][1])).c_str(),
+				withCommas(asNumber(r[0][0])).c_str(), withCommas(asNumber(r[0][2])).c_str());
+		}
+
+		// Players.
+		const std::vector<db::Row> p = c.query("SELECT COUNT(*), SUM(name IS NOT NULL), SUM(name_truncated), "
+			"(SELECT COUNT(*) FROM aliases), (SELECT COUNT(*) FROM blacklist) FROM players");
+		const std::vector<db::Row> active = c.query("SELECT COUNT(*) FROM (SELECT player_id FROM level_scores UNION "
+			"SELECT player_id FROM episode_scores UNION SELECT player_id FROM story_scores UNION "
+			"SELECT player_id FROM userlevel_scores) x");
+		const std::vector<db::Row> ranked = c.query("SELECT COUNT(*) FROM (SELECT player_id FROM level_scores WHERE `rank` "
+			"IS NOT NULL UNION SELECT player_id FROM episode_scores WHERE `rank` IS NOT NULL UNION SELECT player_id FROM "
+			"story_scores WHERE `rank` IS NOT NULL UNION SELECT player_id FROM userlevel_scores WHERE `rank` IS NOT NULL) x");
+		std::printf("Players: %s (%s named, %s by a cut name only), %s aliases; %s with runs, %s ranked somewhere; %s "
+			"blacklisted\n", withCommas(asNumber(p[0][0])).c_str(), withCommas(asNumber(p[0][1])).c_str(),
+			withCommas(asNumber(p[0][2])).c_str(), withCommas(asNumber(p[0][3])).c_str(),
+			withCommas(asNumber(active[0][0])).c_str(), withCommas(asNumber(ranked[0][0])).c_str(),
+			withCommas(asNumber(p[0][4])).c_str());
+
+		// Seeds and the newest run.
+		std::string newest;
+		for (const char* t : {"level_scores", "episode_scores", "story_scores", "userlevel_scores"}) {
+			const std::string m = c.scalar(std::string("SELECT MAX(`timestamp`) FROM ") + t);
+			newest = m > newest ? m : newest;
+		}
+		const std::string seededPlayers = db::metadata(c, db::kKeyPlayersSeededAt);
+		const std::string seededScores = db::metadata(c, db::kKeyScoresSeededAt);
+		std::printf("Seeded: players %s, scores %s; the newest run was added %s (UTC)\n",
+			seededPlayers.empty() ? "never" : (seededPlayers + " (fixture " + db::metadata(c, db::kKeyPlayersFixture) + ")").c_str(),
+			seededScores.empty() ? "never" : (seededScores + " (fixture " + db::metadata(c, db::kKeyScoresFixture) + ")").c_str(),
+			newest.empty() ? "never" : newest.c_str());
+		return 0;
+	} catch (const db::Error& e) {
+		APIPP_LOG_ERROR("scores status: %s", e.what());
+		return 1;
+	}
+}
+
+} // namespace app

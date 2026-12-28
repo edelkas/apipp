@@ -42,10 +42,14 @@ the millisecond) × 60 is rounded the same way.
 
 For one board:
 
-- **obsolete:** a player's runs sorted by `score`, highest first. Runs
-  without a score come last, and equal scores are sorted by id, the older
-  first. Every run but the first is obsolete, so exactly one run per player
-  and board is not.
+- **obsolete:** a player's runs sorted by their effective score, highest
+  first. That is ngine's `score` once a run is simulated (NULL when it did
+  not win), else the server's `og_score` (a run not simulated yet, or an
+  archived one without a replay). Runs with none come last. Among equal
+  ones, a run with a `score` comes first, then the lower id. Every run but
+  the first is obsolete, so exactly one run per player and board is not.
+  When that one has no `score`, the player is not ranked on the board:
+  their best is a time ngine has not checked.
 - **rank:** the runs that are not obsolete, have a score, and whose player is
   not blacklisted. They are sorted by `score` (descending) then id
   (ascending), and numbered from 0. `tied_rank` is the same, except that
@@ -78,10 +82,14 @@ against the episode's clock (a logged warning if not). A level the run
 finished with no time left as a level run (score ≤ 0) is skipped.
 
 The candidate goes into `level_scores` only if it beats the player's best
-level run there, or the player has none. It gets `parent_type` 1 (episode)
-or 2 (story), `parent_id` (the parent's replay id), the parent's
-`timestamp`, and `og_score` NULL. It has no replay of its own: the parent's
-holds it. Once stored, re-simulating the parent updates it.
+level run there (by the effective score above), or the player has none.
+It is also stored when it ties a best that has no `score` of its own: then
+it is the same time, checked.
+
+A stored unfolded run gets `parent_type` 1 (episode) or 2 (story),
+`parent_id` (the parent's replay id), the parent's `timestamp`, and
+`og_score` NULL. It has no replay of its own: the parent's holds it. Once
+stored, re-simulating the parent updates it.
 
 Unfolded runs have no replay id, so their `id` is made:
 `parent_type × 10^12 + parent_id × 100 + level index` (0–4 or 0–24).
@@ -91,7 +99,7 @@ came first.
 
 **Order:** `scores simulate` does levels and userlevels first, then
 episodes, then stories. An unfolded run is then only stored when it beats
-a level run that is already scored. Done the other way round, the result
+level runs that are already simulated. Done the other way round, the result
 is the same, except that some unfolded runs would be stored and later
 made obsolete by the level run.
 
@@ -108,6 +116,8 @@ Not handled yet:
 | `scores fetch --board B --id N [--to M] [--no-simulate]` | Fetches boards N to M from the server: the global top 20, the new runs, their replays and players, then simulates and updates each board. |
 | `scores simulate [--board B [--id N]] [--redo]` | Simulates the runs with a replay and no `engine`. `--redo` does every run with a replay (after an ngine update, say). |
 | `scores refresh [--board B [--id N]]` | Recomputes the bests, ranks and counts from the stored scores. |
+| `scores status` | A summary: per board type, the runs, replays, simulated, scored and failed runs, how ngine's scores compare with the server's, obsolete and ranked runs; the unfolded runs, engines, replay sizes, boards, players and seeds. |
+| `seed scores --fixture FILE` | Adds an archive's runs and replays (docs/fixtures.md). It does not simulate them: `scores simulate` does that afterwards. |
 | `blacklist --id N [--reason TEXT]`, `blacklist --id N --remove` | Then re-ranks the player's boards. |
 
 B is `level`, `episode`, `story` or `userlevel`. ngine is `[general] ngine`
@@ -140,3 +150,33 @@ afterwards.
 - **Synthetic boards:** ties, an older run among equals, an unsimulated run,
   a blacklisted player, and blacklisting then un-blacklisting a ranked
   player.
+
+## Checked (2026-12-28, the archive)
+
+The test database seeded from the 2026-12-28 archive (docs/fixtures.md),
+then `scores simulate` over every run with a replay: 80,004 runs in 63 min.
+
+| | runs with a replay | won in ngine | ngine = server | ngine > | ngine < | no win |
+|---|---|---|---|---|---|---|
+| level | 66,677 | 66,562 | 66,436 | 117 | 9 | 115 |
+| episode | 12,167 | 12,040 | 12,015 | 0 | 25 | 127 |
+| story | 1,300 | 1,295 | 1,294 | 0 | 1 | 5 |
+
+(The 20 userlevel runs of 2026-12-27 and the 100 level runs fetched then are
+included.) ngine gives the server's score for 99.8% of the runs it scores.
+151 differ by more than a second. ngine scoring higher than the server
+happens on levels only.
+
+- **Unfolded:** 52,461 level runs: 30,958 from 9,095 episode runs and
+  21,503 from 1,148 story runs. 44,166 are a player's best and ranked.
+- **Archived runs without a replay** (1,580,595, mostly below the top 20)
+  count as the player's best by their server score. 7,827 of them are
+  faster than the player's unfolded run on that level. In 6,717 more, the
+  player's level run and unfolded run have exactly the same score: the
+  same play, submitted twice, which also checks the unfold formula on real
+  data. The unfolded run is the best in those ties.
+- **Redo of episodes 0–19,** their unfolded runs deleted first: 1,010 of
+  the 1,019 came back with the same scores. The other 9 each had a faster
+  run by the same player.
+- Exactly one run per player and board is not obsolete, and every board's
+  count equals its ranked runs.

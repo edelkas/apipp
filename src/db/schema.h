@@ -11,7 +11,8 @@
 namespace db {
 
 // 1: the campaign, userlevels, players (0.2.0). 2: scores and replays (0.3.0).
-const int kSchemaVersion = 2;
+// 3: aliases.replaced_at may be NULL (0.4.0).
+const int kSchemaVersion = 3;
 
 // Metadata keys.
 extern const char* const kKeySchemaVersion;   // the schema's version
@@ -19,6 +20,10 @@ extern const char* const kKeyCreatedAt;       // when init made the tables (UTC)
 extern const char* const kKeyLevelsSeededAt;  // when seed levels last ran
 extern const char* const kKeyLevelsFixture;   // the fixture's checksum then
 extern const char* const kKeyUpgradedAt;      // upgraded_at_<version>: when upgrade reached it
+extern const char* const kKeyPlayersSeededAt; // when seed players last ran
+extern const char* const kKeyPlayersFixture;  // that fixture's checksum
+extern const char* const kKeyScoresSeededAt;  // when seed scores last ran
+extern const char* const kKeyScoresFixture;   // that fixture's checksum
 
 // Creates the database `name` (utf8mb4) if it does not exist.
 void createDatabase(Connection& c, const std::string& name);

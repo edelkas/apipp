@@ -1,6 +1,8 @@
 #include "players.h"
 
 #include <map>
+#include <set>
+#include <utility>
 
 #include "util/utf8.h"
 
@@ -130,6 +132,92 @@ void recordNames(Connection& c, const std::vector<SeenName>& seen, NameStats& st
 		k.hasName = true;
 		k.name = d.name;
 		k.truncated = d.truncated;
+	}
+}
+
+// -- seed players ----------------------------------------------------------------------
+
+SeedAction decideSeedName(bool exists, bool hasName, const std::string& current, bool currentTruncated,
+	bool fixtureNamed, const std::string& fixtureName, bool aliasKnown)
+{
+	if (!fixtureNamed || fixtureName.empty()) {
+		return exists ? SeedAction::None : SeedAction::Insert;
+	}
+	if (!exists) {
+		return SeedAction::Insert;
+	}
+	if (!hasName) {
+		return SeedAction::SetName;
+	}
+	if (current == fixtureName) {
+		return currentTruncated ? SeedAction::Confirm : SeedAction::None;
+	}
+	if (currentTruncated && util::startsWith(fixtureName, current)) {
+		return SeedAction::Complete;
+	}
+	return aliasKnown ? SeedAction::None : SeedAction::Alias;
+}
+
+void seedNames(Connection& c, const std::vector<SeedPlayer>& players, SeedStats& stats)
+{
+	if (players.empty()) {
+		return;
+	}
+	std::vector<uint32_t> ids;
+	for (const SeedPlayer& p : players) {
+		ids.push_back(p.id);
+	}
+	std::map<uint32_t, Known> known;
+	for (const Row& r : c.query("SELECT id, name, name_truncated FROM players WHERE id IN (" + idList(ids) + ")")) {
+		Known& k = known[static_cast<uint32_t>(std::stoul(*r[0]))];
+		k.exists = true;
+		k.hasName = r[1].has_value();
+		k.name = r[1].value_or(std::string());
+		k.truncated = r[2].value_or("0") != "0";
+	}
+	// The aliases, compared byte for byte (the column's collation would
+	// ignore case and accents).
+	std::set<std::pair<uint32_t, std::string>> aliases;
+	for (const Row& r : c.query("SELECT player_id, CAST(name AS BINARY) FROM aliases WHERE player_id IN (" + idList(ids) +
+			")")) {
+		aliases.emplace(static_cast<uint32_t>(std::stoul(*r[0])), r[1].value_or(std::string()));
+	}
+	std::string inserts;
+	for (const SeedPlayer& p : players) {
+		const std::string name = p.named ? util::cleanUtf8(p.name, false) : std::string();
+		Known& k = known[p.id];
+		const SeedAction a = decideSeedName(k.exists, k.hasName, k.name, k.truncated, p.named, name,
+			aliases.count(std::make_pair(p.id, name)) != 0);
+		const std::string id = std::to_string(p.id);
+		switch (a) {
+		case SeedAction::None:
+			stats.unchanged++;
+			break;
+		case SeedAction::Insert:
+			inserts += (inserts.empty() ? "(" : ",(") + id + "," + (name.empty() ? "NULL" : c.quote(name)) + ",FALSE)";
+			stats.added++;
+			k.exists = true;
+			k.hasName = !name.empty();
+			k.name = name;
+			break;
+		case SeedAction::SetName:
+		case SeedAction::Complete:
+		case SeedAction::Confirm:
+			c.exec("UPDATE players SET name = " + c.quote(name) + ", name_truncated = FALSE WHERE id = " + id);
+			(a == SeedAction::SetName ? stats.named : a == SeedAction::Complete ? stats.completed : stats.confirmed)++;
+			k.hasName = true;
+			k.name = name;
+			k.truncated = false;
+			break;
+		case SeedAction::Alias:
+			c.exec("INSERT INTO aliases (player_id, name, replaced_at) VALUES (" + id + ", " + c.quote(name) + ", NULL)");
+			aliases.emplace(p.id, name);
+			stats.aliases++;
+			break;
+		}
+	}
+	if (!inserts.empty()) {
+		c.exec("INSERT INTO players (id, name, name_truncated) VALUES " + inserts);
 	}
 }
 
