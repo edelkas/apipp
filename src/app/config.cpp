@@ -167,7 +167,7 @@ bool loadConfig(const std::string& path, Config& config, std::string& error)
 		return false;
 	}
 	error.clear();
-	static const char* const kSections[] = {"general", "database", "steam", "log", "server", "userlevels"};
+	static const char* const kSections[] = {"general", "database", "steam", "log", "server", "userlevels", "scores"};
 	for (const auto& [k, v] : root) {
 		bool known = false;
 		for (const char* s : kSections) {
@@ -220,10 +220,16 @@ bool loadConfig(const std::string& path, Config& config, std::string& error)
 	server.finish();
 
 	Section userlevels(table("userlevels"), "userlevels", error);
-	userlevels.integer("newest_interval", config.userlevels.newestInterval, 5, 86400 * 7);
-	userlevels.integer("sweep_interval", config.userlevels.sweepInterval, 5, 86400 * 7);
+	userlevels.integer("newest_interval", config.userlevels.newestInterval, -1, 86400 * 7);
+	userlevels.integer("sweep_interval", config.userlevels.sweepInterval, -1, 86400 * 7);
 	userlevels.unsignedInteger("first_id", config.userlevels.firstId);
 	userlevels.finish();
+
+	Section scores(table("scores"), "scores", error);
+	scores.integer("campaign_interval", config.scores.campaignInterval, -1, 86400 * 7);
+	scores.integer("userlevel_interval", config.scores.userlevelInterval, -1, 86400 * 7);
+	scores.integer("replay_interval", config.scores.replayInterval, -1, 86400 * 7);
+	scores.finish();
 
 	if (!error.empty()) {
 		error = path + ": " + error;

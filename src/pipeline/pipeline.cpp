@@ -1,0 +1,1154 @@
+#include "pipeline.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <deque>
+#include <map>
+#include <mutex>
+#include <set>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include "app/log.h"
+#include "db/connection.h"
+#include "db/players.h"
+#include "db/schema.h"
+#include "db/userlevels.h"
+#include "gameside/gameside.h"
+#include "levels/level_list.h"
+#include "pipeline/scheduler.h"
+#include "scores/answers.h"
+#include "scores/ngine.h"
+#include "scores/runs.h"
+#include "util/daemon.h"
+
+namespace pipeline {
+
+using scores::Board;
+using scores::BoardInfo;
+
+namespace {
+
+const int kNewestSource = 10; // query_levels' qt for the newest levels
+const char* const kModeNames[] = {"solo", "coop", "race"};
+// The server's replay types: 0 levels (and userlevels), 1 episodes, 2 stories.
+const char* const kTypeNames[] = {"level", "episode", "story"};
+const char* const kReplayTables[] = {"level_replays", "episode_replays", "story_replays"};
+
+const size_t kQueueLimit = 1000;  // answers waiting to be stored; the fetcher waits beyond
+const size_t kBatchLimit = 200;   // answers stored together
+const double kSummaryEvery = 600; // seconds between the log's summaries
+const double kLongestPause = 300; // seconds, after failures in a row
+const double kIdleWait = 1.0;     // seconds between looks when nothing is due
+
+// Metadata keys (docs/database.md).
+const char* const kKeyCampaign = "pipeline_campaign_next";   // "<board> <id>": the next campaign board
+const char* const kKeyUserlevel = "pipeline_userlevel_next"; // the next userlevel board (an id, or above)
+const char* const kKeyStartedAt = "pipeline_started_at";
+const char* const kKeyPid = "pipeline_pid";
+std::string sweepKey(int mode) { return std::string("pipeline_sweep_") + kModeNames[mode] + "_page"; }
+std::string replayKey(int type) { return std::string("pipeline_replays_") + kTypeNames[type] + "_next"; }
+
+double seconds()
+{
+	return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+std::string every(int interval)
+{
+	return interval < 0 ? "off" : interval == 0 ? "full throttle" : "every " + std::to_string(interval) + " s";
+}
+
+std::string thousands(uint64_t n)
+{
+	std::string digits = std::to_string(n), out;
+	for (size_t i = 0; i < digits.size(); i++) {
+		if (i != 0 && (digits.size() - i) % 3 == 0) {
+			out += ',';
+		}
+		out += digits[i];
+	}
+	return out;
+}
+
+db::ConnectOptions options(const app::Config& config)
+{
+	db::ConnectOptions o;
+	o.host = config.database.host;
+	o.port = config.database.port;
+	o.socket = config.database.socket;
+	o.user = config.database.user;
+	o.password = config.database.password;
+	o.database = config.database.database;
+	return o;
+}
+
+enum class Kind { Levels, Scores, Replay, Cursor };
+
+// A fetched answer, as the processor needs it.
+struct Result {
+	Kind kind = Kind::Cursor;
+	std::string what; // the request, for the log
+	// Levels: a page of query_levels.
+	int mode = 0;
+	int page = 0;
+	levels::LevelList list;
+	// Scores: a board's global top 20.
+	Board board = Board::Level;
+	uint32_t boardId = 0;
+	std::vector<gameside::Score> rows;
+	std::map<int, std::string> names; // whole names by replay id
+	// Replay.
+	int type = 0;
+	uint32_t replayId = 0;
+	bool found = false; // false: the server has none by that id
+	uint32_t levelId = 0;
+	uint32_t playerId = 0;
+	std::string data;
+	// The task's cursor, saved once the answer is stored.
+	std::string cursorKey;
+	std::string cursorValue;
+};
+
+enum class Task { Newest, Sweep, Campaign, UserlevelScores, Replays };
+enum class Outcome { Done, Failed, Idle };
+
+struct TaskState {
+	Task task;
+	int mode;              // Newest, Sweep: the mode
+	uint64_t item = 0;     // the item of the last request (a page, a board index, an id)
+	int type = 0;          // Replays: its type
+	// The replay task has a current item per type (they take turns).
+	int slot() const { return task == Task::Replays ? type : 0; }
+};
+
+struct CampaignBoard {
+	Board board;
+	uint32_t id;
+};
+
+std::string label(const CampaignBoard& b)
+{
+	return std::string(scores::boardInfo(b.board).name) + " " + std::to_string(b.id);
+}
+
+bool transportOk(const gameside::Answer& a, std::string& why)
+{
+	if (!a.completed) {
+		why = "no answer";
+	} else if (a.transport != 3) {
+		why = "the request failed";
+	} else if (a.body == "-1337") {
+		why = "not authenticated (-1337)";
+	} else {
+		return true;
+	}
+	return false;
+}
+
+struct Counters {
+	uint64_t requests = 0;
+	uint64_t failures = 0;
+	uint64_t skipped = 0;
+	uint64_t pages = 0;
+	uint64_t userlevelsAdded = 0;
+	uint64_t userlevelsChanged = 0;
+	uint64_t boards = 0;
+	uint64_t runsAdded = 0;
+	uint64_t serverScores = 0;
+	uint64_t playersAdded = 0;
+	uint64_t replaysAsked = 0;
+	uint64_t replaysMissing = 0;
+	uint64_t replaysAdded = 0;
+	uint64_t orphans = 0;
+	uint64_t attached = 0;
+	uint64_t simulated = 0;
+	uint64_t scored = 0;
+	uint64_t unfolded = 0;
+	uint64_t notStored = 0;
+};
+
+} // namespace
+
+struct Pipeline::Impl {
+	explicit Impl(const app::Config& c) : config(c), ngine(c.general.ngine), keeper(pc, ngine) {}
+
+	app::Config config;
+	db::Connection fc; // the fetcher's
+	db::Connection pc; // the processor's
+	scores::Ngine ngine;
+	scores::Keeper keeper;
+	int waitMs = 40000;
+
+	// The fetcher's plan and cursors.
+	Scheduler scheduler;
+	std::vector<TaskState> tasks;
+	std::vector<CampaignBoard> campaign;
+	size_t campaignPos = 0;
+	int sweepPage[3] = {1, 1, 1};
+	uint64_t userlevelNext = 0;
+	std::atomic<bool> hasUserlevels{false};
+	std::atomic<uint64_t> replayNext[3];
+	std::atomic<int64_t> replayMax[3]; // the highest replay id known, -1 for none
+	int replayTurn = 0;
+	FailurePolicy failures{0, 0, kLongestPause};
+	double pauseUntil = 0;
+
+	// The processor's.
+	std::deque<std::pair<Board, uint32_t>> leftover; // boards with runs not simulated
+	uint64_t leftoverRuns = 0;
+	uint64_t orphanCount = 0;
+	double lastSummary = 0;
+	double startedAt = 0;
+
+	// Between the threads.
+	std::mutex queueLock;
+	std::condition_variable queueSpace; // the fetcher waits for room
+	std::condition_variable queueItems; // the processor waits for answers
+	std::deque<Result> queue;
+	bool fetcherDone = false;
+	bool processorDone = false;
+
+	std::mutex wakeLock;
+	std::condition_variable wakeUp;
+	bool woken = false;
+
+	std::atomic<bool> stopping{false};
+	std::atomic<bool> started{false};
+	mutable std::mutex failureLock;
+	std::string failureText;
+
+	mutable std::mutex countersLock;
+	Counters counters;
+
+	std::thread fetcher;
+	std::thread processor;
+
+	template <typename F>
+	void count(F f)
+	{
+		std::lock_guard<std::mutex> guard(countersLock);
+		f(counters);
+	}
+
+	// -- both ---------------------------------------------------------------------
+
+	void wake()
+	{
+		{
+			std::lock_guard<std::mutex> guard(wakeLock);
+			woken = true;
+		}
+		wakeUp.notify_all();
+	}
+
+	void fail(const std::string& why)
+	{
+		{
+			std::lock_guard<std::mutex> guard(failureLock);
+			if (failureText.empty()) {
+				failureText = why;
+			}
+		}
+		APIPP_LOG_ERROR("pipeline: %s; stopping", why.c_str());
+		stopping = true;
+		wake();
+		queueSpace.notify_all();
+		queueItems.notify_all();
+	}
+
+	// -- open ---------------------------------------------------------------------
+
+	bool open(std::string& error)
+	{
+		waitMs = (config.server.timeout + 10) * 1000;
+		failures = FailurePolicy(config.server.retries, config.server.retryDelay, kLongestPause);
+		try {
+			fc.connect(options(config));
+			db::requireSchema(fc);
+			pc.connect(options(config));
+			// One pipeline per database: a lock held by the fetcher's
+			// connection for as long as it lives.
+			if (fc.scalar("SELECT GET_LOCK(" + fc.quote("apipp_pipeline_" + config.database.database) + ", 0)") != "1") {
+				error = "another `apipp start` keeps the database " + config.database.database + " up to date already";
+				return false;
+			}
+			loadPlan();
+			findLeftover();
+			db::setMetadata(pc, kKeyStartedAt, pc.scalar("SELECT UTC_TIMESTAMP()"));
+			db::setMetadata(pc, kKeyPid, std::to_string(util::currentPid()));
+			return true;
+		} catch (const db::Error& e) {
+			error = e.what();
+			return false;
+		}
+	}
+
+	void loadPlan()
+	{
+		// The campaign's boards with scores: solo levels, solo episodes,
+		// co-op levels, co-op episodes, then the stories (race boards have
+		// none).
+		campaign.clear();
+		for (int mode = 0; mode < 2; mode++) {
+			for (const db::Row& row : fc.query("SELECT id FROM levels WHERE mode = " + std::to_string(mode) + " ORDER BY id")) {
+				campaign.push_back({Board::Level, static_cast<uint32_t>(std::stoul(*row[0]))});
+			}
+			for (const db::Row& row : fc.query("SELECT id FROM episodes WHERE mode = " + std::to_string(mode) +
+					" ORDER BY id")) {
+				campaign.push_back({Board::Episode, static_cast<uint32_t>(std::stoul(*row[0]))});
+			}
+		}
+		for (const db::Row& row : fc.query("SELECT id FROM stories ORDER BY id")) {
+			campaign.push_back({Board::Story, static_cast<uint32_t>(std::stoul(*row[0]))});
+		}
+		const std::string next = db::metadata(fc, kKeyCampaign);
+		campaignPos = 0;
+		for (size_t i = 0; i < campaign.size(); i++) {
+			if (label(campaign[i]) == next) {
+				campaignPos = i;
+			}
+		}
+		for (int mode = 0; mode < 3; mode++) {
+			const std::string page = db::metadata(fc, sweepKey(mode));
+			sweepPage[mode] = page.empty() ? 1 : std::max(1, std::atoi(page.c_str()));
+		}
+		const std::string ul = db::metadata(fc, kKeyUserlevel);
+		userlevelNext = ul.empty() ? 0 : std::stoull(ul);
+		hasUserlevels = !fc.query("SELECT 1 FROM userlevels LIMIT 1").empty();
+		// The highest replay id of each type known: every run's id (but the
+		// unfolded ones', above 2^32), and the orphans'.
+		const char* const kMaxima[] = {
+			"SELECT GREATEST(COALESCE((SELECT MAX(id) FROM level_scores WHERE id < 4294967296), -1),"
+			" COALESCE((SELECT MAX(id) FROM userlevel_scores), -1),"
+			" COALESCE((SELECT MAX(id) FROM orphan_replays WHERE type = 0), -1))",
+			"SELECT GREATEST(COALESCE((SELECT MAX(id) FROM episode_scores), -1),"
+			" COALESCE((SELECT MAX(id) FROM orphan_replays WHERE type = 1), -1))",
+			"SELECT GREATEST(COALESCE((SELECT MAX(id) FROM story_scores), -1),"
+			" COALESCE((SELECT MAX(id) FROM orphan_replays WHERE type = 2), -1))",
+		};
+		for (int type = 0; type < 3; type++) {
+			const std::string cursor = db::metadata(fc, replayKey(type));
+			replayNext[type] = cursor.empty() ? 0 : std::stoull(cursor);
+			replayMax[type] = std::stoll(fc.scalar(kMaxima[type]));
+		}
+		orphanCount = std::stoull(pc.scalar("SELECT COUNT(*) FROM orphan_replays"));
+
+		// The tasks, in the order ties go.
+		const double now = seconds();
+		scheduler = Scheduler();
+		tasks.clear();
+		for (int mode = 0; mode < 3; mode++) {
+			scheduler.add(std::string("newest ") + kModeNames[mode], config.userlevels.newestInterval, now);
+			tasks.push_back({Task::Newest, mode});
+		}
+		for (int mode = 0; mode < 3; mode++) {
+			scheduler.add(std::string("sweep ") + kModeNames[mode], config.userlevels.sweepInterval, now);
+			tasks.push_back({Task::Sweep, mode});
+		}
+		scheduler.add("campaign boards", config.scores.campaignInterval, now);
+		tasks.push_back({Task::Campaign, 0});
+		scheduler.add("userlevel boards", config.scores.userlevelInterval, now);
+		tasks.push_back({Task::UserlevelScores, 0});
+		scheduler.add("replays", config.scores.replayInterval, now);
+		tasks.push_back({Task::Replays, 0});
+	}
+
+	// The boards with runs that have a replay and no engine: simulated when
+	// the queue is empty.
+	void findLeftover()
+	{
+		leftover.clear();
+		leftoverRuns = 0;
+		for (Board board : scores::kSimulationOrder) {
+			const BoardInfo& b = scores::boardInfo(board);
+			for (const db::Row& row : pc.query(std::string("SELECT s.") + b.column + ", COUNT(*) FROM " + b.replays + " r JOIN " +
+					b.scores + " s ON s.id = r.id WHERE s.engine IS NULL GROUP BY s." + b.column + " ORDER BY 1")) {
+				leftover.emplace_back(board, static_cast<uint32_t>(std::stoul(*row[0])));
+				leftoverRuns += std::stoull(*row[1]);
+			}
+		}
+	}
+
+	std::string plan() const
+	{
+		std::string out;
+		out += "userlevels: each mode's newest page " + every(config.userlevels.newestInterval) + ", an older page " +
+			every(config.userlevels.sweepInterval) + " (next: solo page " + std::to_string(sweepPage[0]) + ", coop page " +
+			std::to_string(sweepPage[1]) + ", race page " + std::to_string(sweepPage[2]) + ")\n";
+		out += "campaign boards: " + every(config.scores.campaignInterval) + ", " + thousands(campaign.size()) +
+			" boards round and round" + (campaign.empty() ? "" : " (next: " + label(campaign[campaignPos]) + ")") + "\n";
+		out += "userlevel boards: " + every(config.scores.userlevelInterval) + ", round and round (next: id " +
+			std::to_string(userlevelNext) + " or the first above)\n";
+		out += "replays: " + every(config.scores.replayInterval) + ", up to the highest id known; next";
+		for (int type = 0; type < 3; type++) {
+			out += std::string(type == 0 ? " " : ", ") + kTypeNames[type] + " " + std::to_string(replayNext[type].load()) +
+				" (known up to " + std::to_string(replayMax[type].load()) + ")";
+		}
+		out += "\n";
+		if (!leftover.empty()) {
+			out += thousands(leftoverRuns) + " runs with a replay on " + thousands(leftover.size()) +
+				" boards are not simulated yet: done when nothing else waits\n";
+		}
+		return out;
+	}
+
+	// -- the fetcher --------------------------------------------------------------
+
+	void sleepFor(double s)
+	{
+		std::unique_lock<std::mutex> guard(wakeLock);
+		wakeUp.wait_for(guard, std::chrono::duration<double>(s), [this] { return stopping.load() || woken; });
+		woken = false;
+	}
+
+	void push(Result&& r)
+	{
+		std::unique_lock<std::mutex> guard(queueLock);
+		queueSpace.wait(guard, [this] { return queue.size() < kQueueLimit || processorDone; });
+		if (processorDone) {
+			return;
+		}
+		queue.push_back(std::move(r));
+		guard.unlock();
+		queueItems.notify_one();
+	}
+
+	void pushCursor(const std::string& key, const std::string& value)
+	{
+		Result r;
+		r.kind = Kind::Cursor;
+		r.cursorKey = key;
+		r.cursorValue = value;
+		push(std::move(r));
+	}
+
+	bool hasWork(const TaskState& t) const
+	{
+		switch (t.task) {
+		case Task::Campaign:
+			return !campaign.empty();
+		case Task::UserlevelScores:
+			return hasUserlevels;
+		case Task::Replays:
+			for (int type = 0; type < 3; type++) {
+				if (static_cast<int64_t>(replayNext[type]) <= replayMax[type]) {
+					return true;
+				}
+			}
+			return false;
+		default:
+			return true;
+		}
+	}
+
+	void fetchLoop()
+	{
+		db::ThreadScope scope;
+		while (!stopping) {
+			const double now = seconds();
+			if (now < pauseUntil) {
+				sleepFor(pauseUntil - now);
+				continue;
+			}
+			std::vector<bool> work(tasks.size());
+			for (size_t i = 0; i < tasks.size(); i++) {
+				work[i] = hasWork(tasks[i]);
+			}
+			double wait = 0;
+			const int i = scheduler.pick(now, work, wait);
+			if (i < 0) {
+				sleepFor(wait < 0 ? kIdleWait : std::min(wait, kIdleWait));
+				continue;
+			}
+			TaskState& t = tasks[static_cast<size_t>(i)];
+			std::string what, why;
+			Outcome outcome = Outcome::Failed;
+			try {
+				outcome = run(t, what, why);
+			} catch (const db::Error& e) {
+				if (db::connectionLost(e)) {
+					fail(std::string("the database: ") + e.what());
+					break;
+				}
+				why = e.what();
+			}
+			if (outcome == Outcome::Idle) {
+				continue;
+			}
+			const double finished = seconds();
+			APIPP_LOG_DEBUG("%s (%s): %.0f ms, %.1f s late", what.c_str(), scheduler.name(i).c_str(),
+				(finished - now) * 1000, now - scheduler.due(i));
+			scheduler.ran(i, now, finished);
+			// The item's key: the task, and for replays the type (each type
+			// has its own current id).
+			const int key = i * 3 + t.slot();
+			if (outcome == Outcome::Done) {
+				failures.succeeded(key, finished);
+				continue;
+			}
+			count([](Counters& c) { c.failures++; });
+			APIPP_LOG_WARNING("%s: %s", what.c_str(), why.c_str());
+			if (failures.failed(key, finished)) {
+				APIPP_LOG_WARNING("%s: passed over after %d tries", what.c_str(), config.server.retries + 1);
+				count([](Counters& c) { c.skipped++; });
+				skip(t);
+			}
+			pauseUntil = failures.pauseUntil();
+		}
+		{
+			std::lock_guard<std::mutex> guard(queueLock);
+			fetcherDone = true;
+		}
+		queueItems.notify_all();
+	}
+
+	Outcome run(TaskState& t, std::string& what, std::string& why)
+	{
+		switch (t.task) {
+		case Task::Newest:
+			return fetchPage(t, t.mode, 0, what, why);
+		case Task::Sweep:
+			return fetchPage(t, t.mode, sweepPage[t.mode], what, why);
+		case Task::Campaign:
+			return fetchCampaign(t, what, why);
+		case Task::UserlevelScores:
+			return fetchUserlevel(t, what, why);
+		case Task::Replays:
+			return fetchReplay(t, what, why);
+		}
+		return Outcome::Idle;
+	}
+
+	void skip(TaskState& t)
+	{
+		switch (t.task) {
+		case Task::Newest:
+			break;
+		case Task::Sweep:
+			sweepPage[t.mode] = static_cast<int>(t.item) + 1;
+			pushCursor(sweepKey(t.mode), std::to_string(sweepPage[t.mode]));
+			break;
+		case Task::Campaign:
+			campaignPos = (static_cast<size_t>(t.item) + 1) % campaign.size();
+			pushCursor(kKeyCampaign, label(campaign[campaignPos]));
+			break;
+		case Task::UserlevelScores:
+			userlevelNext = t.item + 1;
+			pushCursor(kKeyUserlevel, std::to_string(userlevelNext));
+			break;
+		case Task::Replays:
+			replayNext[t.type] = t.item + 1;
+			pushCursor(replayKey(t.type), std::to_string(t.item + 1));
+			break;
+		}
+	}
+
+	Outcome fetchPage(TaskState& t, int mode, int page, std::string& what, std::string& why)
+	{
+		what = std::string("query_levels ") + kModeNames[mode] + " page " + std::to_string(page);
+		t.item = static_cast<uint64_t>(page);
+		count([](Counters& c) { c.requests++; });
+		const gameside::Answer a = gameside::queryUserLevels(mode, kNewestSource, 0, 0xffffffffu, page, waitMs);
+		Result r;
+		if (!transportOk(a, why) || !levels::parseLevelList(a.body, r.list, why)) {
+			return Outcome::Failed;
+		}
+		if (r.list.mode != static_cast<uint32_t>(mode) || r.list.page != page || r.list.source != kNewestSource) {
+			why = "the list is for another mode, page or source";
+			return Outcome::Failed;
+		}
+		r.kind = Kind::Levels;
+		r.what = what;
+		r.mode = mode;
+		r.page = page;
+		if (t.task == Task::Sweep) {
+			if (r.list.count == 0) {
+				// Past the last page: round again from page 1 (page 0 is the
+				// newest task's).
+				APIPP_LOG_INFO("userlevels: the %s sweep passed the last page (%d); back to page 1", kModeNames[mode],
+					page - 1);
+				sweepPage[mode] = 1;
+				r.kind = Kind::Cursor;
+			} else {
+				sweepPage[mode] = page + 1;
+			}
+			r.cursorKey = sweepKey(mode);
+			r.cursorValue = std::to_string(sweepPage[mode]);
+		}
+		push(std::move(r));
+		return Outcome::Done;
+	}
+
+	// A board's global top 20: the rows, or an empty board.
+	bool readScores(const gameside::Answer& a, int levelType, uint32_t id, Result& r, std::string& why)
+	{
+		if (!transportOk(a, why)) {
+			return false;
+		}
+		if (scores::emptyBoard(a.body, levelType, id)) {
+			r.rows.clear();
+			return true;
+		}
+		if (a.status != 0) {
+			why = "the game did not read it (status " + std::to_string(a.status) + ")";
+		} else if (a.scores.levelType != levelType || a.scores.id != static_cast<int>(id) || a.scores.queryType != 0) {
+			why = "the board is another one";
+		} else {
+			r.rows = a.scores.rows;
+			r.names = scores::fullNames(a.body);
+			return true;
+		}
+		return false;
+	}
+
+	Outcome fetchScores(Board board, uint32_t id, std::string& what, std::string& why, Result& r)
+	{
+		const BoardInfo& b = scores::boardInfo(board);
+		what = std::string("get_scores ") + b.name + " " + std::to_string(id);
+		count([](Counters& c) { c.requests++; });
+		const gameside::Answer a = gameside::getHighScores(id, b.levelType, 0, waitMs);
+		if (!readScores(a, b.levelType, id, r, why)) {
+			return Outcome::Failed;
+		}
+		r.kind = Kind::Scores;
+		r.what = what;
+		r.board = board;
+		r.boardId = id;
+		return Outcome::Done;
+	}
+
+	Outcome fetchCampaign(TaskState& t, std::string& what, std::string& why)
+	{
+		const CampaignBoard& cb = campaign[campaignPos];
+		t.item = campaignPos;
+		Result r;
+		const Outcome o = fetchScores(cb.board, cb.id, what, why, r);
+		if (o != Outcome::Done) {
+			return o;
+		}
+		campaignPos = (campaignPos + 1) % campaign.size();
+		if (campaignPos == 0) {
+			APIPP_LOG_INFO("campaign boards: all %zu read; round again", campaign.size());
+		}
+		r.cursorKey = kKeyCampaign;
+		r.cursorValue = label(campaign[campaignPos]);
+		push(std::move(r));
+		return o;
+	}
+
+	Outcome fetchUserlevel(TaskState& t, std::string& what, std::string& why)
+	{
+		std::string id = fc.scalar("SELECT MIN(id) FROM userlevels WHERE id >= " + std::to_string(userlevelNext));
+		if (id.empty()) {
+			id = fc.scalar("SELECT MIN(id) FROM userlevels");
+			if (id.empty()) {
+				return Outcome::Idle;
+			}
+			if (userlevelNext != 0) {
+				APIPP_LOG_INFO("userlevel boards: past the last userlevel; round again");
+			}
+		}
+		const uint32_t uid = static_cast<uint32_t>(std::stoul(id));
+		t.item = uid;
+		Result r;
+		const Outcome o = fetchScores(Board::Userlevel, uid, what, why, r);
+		if (o != Outcome::Done) {
+			return o;
+		}
+		userlevelNext = static_cast<uint64_t>(uid) + 1;
+		r.cursorKey = kKeyUserlevel;
+		r.cursorValue = std::to_string(userlevelNext);
+		push(std::move(r));
+		return o;
+	}
+
+	// The first id from `from` up whose replay is not archived (in its
+	// replays table or the orphans).
+	uint64_t nextUnarchived(int type, uint64_t from)
+	{
+		const std::string table = kReplayTables[type];
+		uint64_t id = from;
+		for (int guard = 0; guard < 100000; guard++) {
+			const std::string n = std::to_string(id);
+			if (!fc.query("SELECT 1 FROM " + table + " WHERE id = " + n).empty()) {
+				// The end of the run of archived ids from here.
+				const std::string end = fc.scalar("SELECT a.id + 1 FROM " + table + " a LEFT JOIN " + table +
+					" b ON b.id = a.id + 1 WHERE a.id >= " + n + " AND b.id IS NULL ORDER BY a.id LIMIT 1");
+				id = end.empty() ? id + 1 : std::max(id + 1, static_cast<uint64_t>(std::stoull(end)));
+			} else if (!fc.query("SELECT 1 FROM orphan_replays WHERE type = " + std::to_string(type) + " AND id = " + n)
+					.empty()) {
+				id++;
+			} else {
+				return id;
+			}
+		}
+		return id;
+	}
+
+	Outcome fetchReplay(TaskState& t, std::string& what, std::string& why)
+	{
+		// The types take turns, among those with ids left to ask for.
+		int type = -1;
+		for (int k = 0; k < 3; k++) {
+			const int candidate = (replayTurn + k) % 3;
+			if (static_cast<int64_t>(replayNext[candidate]) <= replayMax[candidate]) {
+				type = candidate;
+				break;
+			}
+		}
+		if (type < 0) {
+			return Outcome::Idle;
+		}
+		const uint64_t id = nextUnarchived(type, replayNext[type]);
+		if (id != replayNext[type]) {
+			replayNext[type] = id; // archived already: passed over without a request
+			pushCursor(replayKey(type), std::to_string(id));
+		}
+		if (static_cast<int64_t>(id) > replayMax[type]) {
+			return Outcome::Idle;
+		}
+		replayTurn = (type + 1) % 3;
+		t.item = id;
+		t.type = type;
+		what = std::string("get_replay ") + kTypeNames[type] + " " + std::to_string(id);
+		count([](Counters& c) {
+			c.requests++;
+			c.replaysAsked++;
+		});
+		const gameside::Answer a = gameside::getReplay(static_cast<unsigned int>(id), type, waitMs);
+		if (!transportOk(a, why)) {
+			return Outcome::Failed;
+		}
+		Result r;
+		r.kind = Kind::Replay;
+		r.what = what;
+		r.type = type;
+		r.replayId = static_cast<uint32_t>(id);
+		if (a.body.empty()) {
+			r.found = false; // the server has no replay by that id
+		} else if (a.replay.matched && !a.replay.data.empty() && a.replay.replayId == id && a.replay.levelId >= 0 &&
+			a.replay.playerId >= 0) {
+			r.found = true;
+			r.levelId = static_cast<uint32_t>(a.replay.levelId);
+			r.playerId = static_cast<uint32_t>(a.replay.playerId);
+			r.data = a.replay.data;
+		} else {
+			why = "not the replay asked for (" + std::to_string(a.body.size()) + " bytes)";
+			return Outcome::Failed;
+		}
+		replayNext[type] = id + 1;
+		r.cursorKey = replayKey(type);
+		r.cursorValue = std::to_string(id + 1);
+		push(std::move(r));
+		return Outcome::Done;
+	}
+
+	// -- the processor ------------------------------------------------------------
+
+	void raiseReplayMax(int type, int64_t id)
+	{
+		int64_t was = replayMax[type];
+		while (id > was && !replayMax[type].compare_exchange_weak(was, id)) {
+		}
+		if (id > was) {
+			APIPP_LOG_INFO("replays: %s ids known up to %lld (were %lld)", kTypeNames[type], static_cast<long long>(id),
+				static_cast<long long>(was));
+			wake();
+		}
+	}
+
+	bool boardExists(Board board, uint32_t id)
+	{
+		return !pc.query(std::string("SELECT 1 FROM ") + scores::boardInfo(board).boards + " WHERE id = " + std::to_string(id))
+			.empty();
+	}
+
+	// Returns whether userlevels were added.
+	bool storeLevels(const Result& r)
+	{
+		db::PageStats stats;
+		db::Transaction t(pc);
+		db::storeLevelList(pc, r.list, config.userlevels.firstId, stats);
+		t.commit();
+		count([&](Counters& c) {
+			c.pages++;
+			c.userlevelsAdded += static_cast<uint64_t>(stats.added);
+			c.userlevelsChanged += static_cast<uint64_t>(stats.changed);
+			c.playersAdded += static_cast<uint64_t>(stats.names.added);
+		});
+		if (stats.added > 0) {
+			hasUserlevels = true;
+			APIPP_LOG_INFO("userlevels: %s page %d: %d new, %d changed", kModeNames[r.mode], r.page, stats.added,
+				stats.changed);
+		} else {
+			APIPP_LOG_DEBUG("userlevels: %s page %d: %d changed, %d unchanged", kModeNames[r.mode], r.page, stats.changed,
+				stats.unchanged);
+		}
+		return stats.added > 0;
+	}
+
+	void storeScores(const Result& r, std::set<std::pair<Board, uint32_t>>& refresh)
+	{
+		const BoardInfo& b = scores::boardInfo(r.board);
+		std::vector<db::SeenName> seen;
+		std::vector<scores::NewRun> runs;
+		int64_t highest = -1;
+		for (const gameside::Score& row : r.rows) {
+			if (row.replayId < 0 || row.userId < 0) {
+				continue;
+			}
+			db::SeenName s;
+			s.playerId = static_cast<uint32_t>(row.userId);
+			auto it = r.names.find(row.replayId);
+			s.raw = it != r.names.end() ? it->second : row.name;
+			s.fromLevelList = it == r.names.end(); // the game's 16 bytes: possibly cut
+			seen.push_back(s);
+			scores::NewRun run;
+			run.replayId = static_cast<uint32_t>(row.replayId);
+			run.playerId = static_cast<uint32_t>(row.userId);
+			run.boardId = r.boardId;
+			run.ogScore = scores::serverScore(row.score);
+			runs.push_back(run);
+			highest = std::max<int64_t>(highest, row.replayId);
+		}
+		db::NameStats names;
+		{
+			db::Transaction t(pc);
+			db::recordNames(pc, seen, names);
+			t.commit();
+		}
+		scores::Stats stats;
+		keeper.archive(r.board, runs, stats); // the new runs, no replays yet
+		// Runs first seen through get_replay get the server's score.
+		uint64_t serverScores = 0;
+		{
+			db::Transaction t(pc);
+			for (const scores::NewRun& run : runs) {
+				serverScores += pc.exec(std::string("UPDATE ") + b.scores + " SET og_score = " + std::to_string(*run.ogScore) +
+					" WHERE id = " + std::to_string(run.replayId) + " AND og_score IS NULL");
+			}
+			t.commit();
+		}
+		if (stats.archived > 0 || serverScores > 0) {
+			refresh.insert({r.board, r.boardId});
+		}
+		if (stats.archived > 0) {
+			APIPP_LOG_INFO("%s: %d new runs", r.what.c_str(), stats.archived);
+		}
+		count([&](Counters& c) {
+			c.boards++;
+			c.runsAdded += static_cast<uint64_t>(stats.archived);
+			c.serverScores += serverScores;
+			c.playersAdded += static_cast<uint64_t>(names.added + stats.players);
+		});
+		if (highest >= 0) {
+			raiseReplayMax(b.levelType, highest);
+		}
+	}
+
+	void storeReplay(const Result& r, std::set<std::pair<Board, uint32_t>>& simulate)
+	{
+		if (!r.found) {
+			count([](Counters& c) { c.replaysMissing++; });
+			return;
+		}
+		Board board = r.type == 1 ? Board::Episode : r.type == 2 ? Board::Story
+			: r.levelId < config.userlevels.firstId ? Board::Level : Board::Userlevel;
+		if (!boardExists(board, r.levelId)) {
+			// A board we do not have (a userlevel deleted before it was
+			// listed): kept apart until it turns up.
+			pc.exec("INSERT IGNORE INTO orphan_replays (type, id, board_id, player_id, data, `timestamp`) VALUES (" +
+				std::to_string(r.type) + "," + std::to_string(r.replayId) + "," + std::to_string(r.levelId) + "," +
+				std::to_string(r.playerId) + "," + db::Connection::blob(r.data) + ", UTC_TIMESTAMP())");
+			orphanCount++;
+			count([](Counters& c) { c.orphans++; });
+			APIPP_LOG_INFO("%s: its %s %u is not in the database; kept in orphan_replays", r.what.c_str(),
+				scores::boardInfo(board).name, r.levelId);
+			return;
+		}
+		archiveReplay(board, r.replayId, r.levelId, r.playerId, r.data, r.what);
+		simulate.insert({board, r.levelId});
+	}
+
+	// A replay with its run: the run added (no server score) if it is new.
+	void archiveReplay(Board board, uint32_t replayId, uint32_t boardId, uint32_t playerId, const std::string& data,
+		const std::string& what)
+	{
+		const BoardInfo& b = scores::boardInfo(board);
+		scores::Stats stats;
+		const std::vector<db::Row> known = pc.query(std::string("SELECT player_id, ") + b.column + " FROM " + b.scores +
+			" WHERE id = " + std::to_string(replayId));
+		if (known.empty()) {
+			scores::NewRun run;
+			run.replayId = replayId;
+			run.playerId = playerId;
+			run.boardId = boardId;
+			run.replay = data;
+			keeper.archive(board, {run}, stats);
+		} else {
+			if (*known[0][0] != std::to_string(playerId) || *known[0][1] != std::to_string(boardId)) {
+				APIPP_LOG_WARNING("%s: the replay is player %u's on %s %u, the run player %s's on %s %s", what.c_str(),
+					playerId, b.name, boardId, known[0][0]->c_str(), b.name, known[0][1]->c_str());
+			}
+			stats.replays += static_cast<int>(pc.exec(std::string("INSERT IGNORE INTO ") + b.replays + " (id, data) VALUES (" +
+				std::to_string(replayId) + "," + db::Connection::blob(data) + ")"));
+		}
+		APIPP_LOG_DEBUG("%s: archived (%s %u, player %u, %zu bytes)", what.c_str(), b.name, boardId, playerId, data.size());
+		count([&](Counters& c) {
+			c.replaysAdded += static_cast<uint64_t>(stats.replays);
+			c.runsAdded += static_cast<uint64_t>(stats.archived);
+			c.playersAdded += static_cast<uint64_t>(stats.players);
+		});
+	}
+
+	// Orphans whose userlevel turned up: their runs and replays stored.
+	void attachOrphans(std::set<std::pair<Board, uint32_t>>& simulate)
+	{
+		for (const db::Row& row : pc.query("SELECT o.id, o.board_id, o.player_id, o.data FROM orphan_replays o "
+				"JOIN userlevels u ON u.id = o.board_id WHERE o.type = 0")) {
+			const uint32_t id = static_cast<uint32_t>(std::stoul(*row[0]));
+			const uint32_t board = static_cast<uint32_t>(std::stoul(*row[1]));
+			archiveReplay(Board::Userlevel, id, board, static_cast<uint32_t>(std::stoul(*row[2])), row[3].value_or(""),
+				"orphan replay " + std::to_string(id));
+			pc.exec("DELETE FROM orphan_replays WHERE type = 0 AND id = " + std::to_string(id));
+			simulate.insert({Board::Userlevel, board});
+			orphanCount--;
+			count([](Counters& c) { c.attached++; });
+			APIPP_LOG_INFO("orphan replay %u: its userlevel %u turned up; stored", id, board);
+		}
+	}
+
+	void countSimulation(const scores::Stats& s)
+	{
+		count([&](Counters& c) {
+			c.simulated += static_cast<uint64_t>(s.simulated);
+			c.scored += static_cast<uint64_t>(s.scored);
+			c.unfolded += static_cast<uint64_t>(s.unfolded);
+		});
+	}
+
+	void incorporate(std::vector<Result>& batch)
+	{
+		std::set<std::pair<Board, uint32_t>> simulate; // boards with new replays
+		std::set<std::pair<Board, uint32_t>> refresh;  // boards with new runs or server scores
+		std::map<std::string, std::string> cursors;
+		bool userlevelsAdded = false;
+		for (const Result& r : batch) {
+			try {
+				switch (r.kind) {
+				case Kind::Levels:
+					userlevelsAdded = storeLevels(r) || userlevelsAdded;
+					break;
+				case Kind::Scores:
+					storeScores(r, refresh);
+					break;
+				case Kind::Replay:
+					storeReplay(r, simulate);
+					break;
+				case Kind::Cursor:
+					break;
+				}
+			} catch (const db::Error& e) {
+				if (db::connectionLost(e)) {
+					throw;
+				}
+				APIPP_LOG_ERROR("%s: not stored: %s", r.what.c_str(), e.what());
+				count([](Counters& c) { c.notStored++; });
+			}
+			if (!r.cursorKey.empty()) {
+				cursors[r.cursorKey] = r.cursorValue; // a task's answers come in order: the last is the furthest
+			}
+		}
+		if (userlevelsAdded && orphanCount > 0) {
+			attachOrphans(simulate);
+		}
+		// The boards with new replays, levels first (docs/scores.md): each
+		// simulated once, then brought up to date.
+		for (Board board : scores::kSimulationOrder) {
+			for (const auto& s : simulate) {
+				if (s.first != board) {
+					continue;
+				}
+				scores::Stats stats;
+				std::string error;
+				try {
+					if (keeper.simulateBoard(board, s.second, keeper.pendingRuns(board, s.second), stats, error)) {
+						refresh.erase(s);
+					} else {
+						APIPP_LOG_WARNING("simulate: %s", error.c_str());
+					}
+				} catch (const db::Error& e) {
+					if (db::connectionLost(e)) {
+						throw;
+					}
+					APIPP_LOG_ERROR("simulate %s %u: %s", scores::boardInfo(board).name, s.second, e.what());
+				}
+				countSimulation(stats);
+			}
+		}
+		for (const auto& b : refresh) {
+			db::Transaction t(pc);
+			keeper.refreshBoard(b.first, b.second);
+			t.commit();
+		}
+		// The cursors last: what they point past is stored.
+		if (!cursors.empty()) {
+			db::Transaction t(pc);
+			for (const auto& c : cursors) {
+				db::setMetadata(pc, c.first, c.second);
+			}
+			t.commit();
+		}
+	}
+
+	void simulateLeftover()
+	{
+		const std::pair<Board, uint32_t> board = leftover.front();
+		leftover.pop_front();
+		scores::Stats stats;
+		std::string error;
+		if (!keeper.simulateBoard(board.first, board.second, keeper.pendingRuns(board.first, board.second), stats, error)) {
+			APIPP_LOG_WARNING("simulate: %s", error.c_str());
+		}
+		countSimulation(stats);
+		if (leftover.empty()) {
+			APIPP_LOG_INFO("pipeline: the runs left unsimulated at the start are simulated");
+		}
+	}
+
+	void processLoop()
+	{
+		db::ThreadScope scope;
+		for (;;) {
+			std::vector<Result> batch;
+			{
+				std::unique_lock<std::mutex> guard(queueLock);
+				const auto timeout = leftover.empty() ? std::chrono::milliseconds(1000) : std::chrono::milliseconds(0);
+				queueItems.wait_for(guard, timeout, [this] { return !queue.empty() || fetcherDone; });
+				while (!queue.empty() && batch.size() < kBatchLimit) {
+					batch.push_back(std::move(queue.front()));
+					queue.pop_front();
+				}
+				if (batch.empty() && fetcherDone) {
+					break;
+				}
+			}
+			queueSpace.notify_all();
+			try {
+				if (!batch.empty()) {
+					incorporate(batch);
+				} else if (!leftover.empty() && !stopping) {
+					simulateLeftover();
+				}
+			} catch (const db::Error& e) {
+				fail(std::string("the database: ") + e.what());
+				break;
+			}
+			if (seconds() - lastSummary >= kSummaryEvery) {
+				lastSummary = seconds();
+				APIPP_LOG_INFO("pipeline: %s", summaryLine().c_str());
+			}
+		}
+		{
+			std::lock_guard<std::mutex> guard(queueLock);
+			processorDone = true;
+		}
+		queueSpace.notify_all();
+	}
+
+	std::string summaryLine() const
+	{
+		Counters c;
+		{
+			std::lock_guard<std::mutex> guard(countersLock);
+			c = counters;
+		}
+		const double elapsed = seconds() - startedAt;
+		char time[32];
+		if (elapsed < 3600) {
+			std::snprintf(time, sizeof(time), "%.1f min", elapsed / 60);
+		} else {
+			std::snprintf(time, sizeof(time), "%.1f h", elapsed / 3600);
+		}
+		std::string out = std::string(time) + ": " + thousands(c.requests) + " requests (" + thousands(c.failures) +
+			" failed, " + thousands(c.skipped) + " passed over); " + thousands(c.pages) + " userlevel pages: " +
+			thousands(c.userlevelsAdded) + " new userlevels, " + thousands(c.userlevelsChanged) + " changed; " +
+			thousands(c.boards) + " boards: " + thousands(c.runsAdded) + " new runs, " + thousands(c.serverScores) +
+			" server scores added, " + thousands(c.playersAdded) + " new players; " + thousands(c.replaysAsked) +
+			" replays asked for: " + thousands(c.replaysAdded) + " archived, " + thousands(c.replaysMissing) + " missing, " +
+			thousands(c.orphans) + " orphans (" + thousands(c.attached) + " attached); " + thousands(c.simulated) +
+			" runs simulated (" + thousands(c.scored) + " won), " + thousands(c.unfolded) + " level runs unfolded";
+		if (c.notStored > 0) {
+			out += "; " + thousands(c.notStored) + " answers not stored (see the errors)";
+		}
+		out += "; replays next:";
+		for (int type = 0; type < 3; type++) {
+			out += std::string(type == 0 ? " " : ", ") + kTypeNames[type] + " " + std::to_string(replayNext[type].load()) +
+				" of " + std::to_string(replayMax[type].load());
+		}
+		return out;
+	}
+};
+
+Pipeline::Pipeline(const app::Config& config) : impl_(new Impl(config))
+{
+	for (int type = 0; type < 3; type++) {
+		impl_->replayNext[type] = 0;
+		impl_->replayMax[type] = -1;
+	}
+}
+
+Pipeline::~Pipeline() { stop(); }
+
+bool Pipeline::open(std::string& error) { return impl_->open(error); }
+
+std::string Pipeline::plan() const { return impl_->plan(); }
+
+void Pipeline::start()
+{
+	Impl& p = *impl_;
+	p.startedAt = seconds();
+	p.lastSummary = p.startedAt;
+	p.scheduler.restart(p.startedAt); // (open() came before the Steam logon)
+	APIPP_LOG_INFO("pipeline: starting\n%s", p.plan().c_str());
+	p.started = true;
+	p.processor = std::thread([&p] { p.processLoop(); });
+	p.fetcher = std::thread([&p] { p.fetchLoop(); });
+}
+
+void Pipeline::stop()
+{
+	Impl& p = *impl_;
+	if (!p.started) {
+		return;
+	}
+	p.stopping = true;
+	p.wake();
+	p.queueItems.notify_all();
+	p.queueSpace.notify_all();
+	if (p.fetcher.joinable()) {
+		p.fetcher.join();
+	}
+	if (p.processor.joinable()) {
+		p.processor.join();
+	}
+	p.started = false;
+	APIPP_LOG_INFO("pipeline: stopped: %s", p.summaryLine().c_str());
+}
+
+bool Pipeline::running() const { return impl_->started && !impl_->stopping; }
+
+std::string Pipeline::failure() const
+{
+	std::lock_guard<std::mutex> guard(impl_->failureLock);
+	return impl_->failureText;
+}
+
+std::string Pipeline::summary() const { return impl_->summaryLine(); }
+
+} // namespace pipeline

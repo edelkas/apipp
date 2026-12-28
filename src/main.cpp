@@ -1,5 +1,6 @@
 // apipp: a third-party API server for N++.
 //
+//   apipp [--config FILE] start [--daemon]
 //   apipp [--config FILE] init
 //   apipp [--config FILE] seed levels [--fixture FILE]
 //   apipp [--config FILE] seed userlevels [--restart] [--mode solo|coop|race]
@@ -47,6 +48,7 @@
 #include "steam/keeper.h"
 #include "steam/session.h"
 #include "steam/transport.h"
+#include "util/daemon.h"
 #include "util/files.h"
 
 extern "C" void SteamAPI_RunCallbacks(); // src/gameside/steam_api.cpp
@@ -73,7 +75,7 @@ Args parseArgs(int argc, char** argv, int from)
 {
 	// Options without a value.
 	static const char* const kFlags[] = {"--debug-curl", "--login", "--no-app-id", "--no-steam-id", "--restart",
-		"--version", "--help", "--no-simulate", "--redo", "--remove"};
+		"--version", "--help", "--no-simulate", "--redo", "--remove", "--daemon"};
 	Args a;
 	for (int i = from; i < argc; i++) {
 		const std::string arg = argv[i];
@@ -739,9 +741,15 @@ int runRequest(const std::string& what, const Args& a)
 
 namespace {
 
+// main's arguments, for `start --daemon` on Windows (a copy of the process).
+int mainArgc = 0;
+char** mainArgv = nullptr;
+
 const char* const kUsage =
 	"usage: apipp [--config FILE] COMMAND\n"
 	"\n"
+	"  start [--daemon]              keep the database up to date from the server, with a prompt\n"
+	"                                (help, quit); --daemon: in the background instead\n"
 	"  init                          create the database and its tables\n"
 	"  upgrade                       take the database's schema to this version's\n"
 	"  seed levels [--fixture FILE]  the official levels, episodes and stories (and their maps)\n"
@@ -812,7 +820,21 @@ int serviceCommand(const std::string& command, const Args& a)
 	}
 	APIPP_LOG_DEBUG("apipp %s: %s", APIPP_VERSION, command.c_str());
 	int rc = 2;
-	if (command == "init") {
+	if (command == "start") {
+		if (a.has("daemon") && !util::isDaemon()) {
+			std::string error;
+			const int status = util::daemonize(mainArgc, mainArgv, error);
+			if (status >= 0) {
+				// The foreground process: the background one runs (or not).
+				if (!error.empty()) {
+					std::fprintf(stderr, "apipp: %s\n", error.c_str());
+				}
+				app::log::close();
+				return status;
+			}
+		}
+		rc = app::startPipeline(config, util::isDaemon());
+	} else if (command == "init") {
 		rc = app::initDatabase(config);
 	} else if (command == "upgrade") {
 		rc = app::upgradeDatabase(config);
@@ -896,12 +918,14 @@ int main(int argc, char** argv)
 #else
 	std::setvbuf(stdout, nullptr, _IOLBF, 0); // keeps stdout in step with stderr in a pipe
 #endif
+	mainArgc = argc;
+	mainArgv = argv;
 	const Args all = parseArgs(argc, argv, 1);
 	const std::string command = all.positional.empty() ? std::string() : all.positional[0];
 	if (command == "version" || all.has("version")) {
 		return app::printVersion();
 	}
-	if (command == "init" || command == "upgrade" || command == "seed" || command == "blacklist" ||
+	if (command == "start" || command == "init" || command == "upgrade" || command == "seed" || command == "blacklist" ||
 		command == "scores") {
 		return serviceCommand(command, all);
 	}

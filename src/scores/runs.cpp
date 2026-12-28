@@ -53,6 +53,7 @@ bool inflate(const std::string& z, std::string& out)
 void Stats::add(const Stats& o)
 {
 	archived += o.archived;
+	players += o.players;
 	replays += o.replays;
 	simulated += o.simulated;
 	scored += o.scored;
@@ -127,7 +128,7 @@ std::vector<uint32_t> Keeper::archive(Board board, const std::vector<NewRun>& ru
 	for (uint32_t p : players) {
 		playerRows += std::string(playerRows.empty() ? "" : ",") + "(" + std::to_string(p) + ")";
 	}
-	c_.exec("INSERT IGNORE INTO players (id) VALUES " + playerRows);
+	stats.players += static_cast<int>(c_.exec("INSERT IGNORE INTO players (id) VALUES " + playerRows));
 	c_.exec(std::string("INSERT INTO ") + b.scores + " (id, player_id, " + b.column + ", og_score, `timestamp`) VALUES " +
 		scoreRows);
 	for (size_t i = 0; i < replayRows.size(); i += kReplaysPerInsert) {
@@ -339,17 +340,31 @@ void Keeper::refreshBoard(Board board, uint32_t boardId)
 	// first (the same play, verified, as an unfolded run often is), then the
 	// lowest id.
 	const std::string e = std::string("(") + kEffectiveScore + ")";
+	// (Only the rows that change are written: about half the time of
+	// rewriting a board, 100 ms for the largest, 6,174 runs.)
 	c_.exec("UPDATE " + t + " s JOIN (SELECT id, ROW_NUMBER() OVER (PARTITION BY player_id ORDER BY " + e +
 		" IS NULL, " + e + " DESC, score IS NULL, id) AS n FROM " + t + " WHERE " + where +
-		") w ON w.id = s.id SET s.obsolete = (w.n > 1)");
+		") w ON w.id = s.id SET s.obsolete = (w.n > 1) WHERE s.obsolete <> (w.n > 1)");
 	// The ranks: the bests of players not blacklisted, by score, ties by id
 	// (rank) or sharing one (tied_rank); NULL for the rest.
 	c_.exec("UPDATE " + t + " s LEFT JOIN (SELECT id, ROW_NUMBER() OVER (ORDER BY score DESC, id) - 1 AS r, "
 		"RANK() OVER (ORDER BY score DESC) - 1 AS tr FROM " + t + " WHERE " + where +
 		" AND NOT obsolete AND score IS NOT NULL AND player_id NOT IN (SELECT player_id FROM blacklist)) k "
-		"ON k.id = s.id SET s.`rank` = k.r, s.tied_rank = k.tr WHERE s." + where);
+		"ON k.id = s.id SET s.`rank` = k.r, s.tied_rank = k.tr WHERE s." + where +
+		" AND NOT (s.`rank` <=> k.r AND s.tied_rank <=> k.tr)");
 	c_.exec(std::string("UPDATE ") + b.boards + " SET scores = (SELECT COUNT(*) FROM " + t + " WHERE " + where +
 		" AND `rank` IS NOT NULL) WHERE id = " + std::to_string(boardId));
+}
+
+std::vector<uint64_t> Keeper::pendingRuns(Board board, uint32_t boardId)
+{
+	const BoardInfo& b = boardInfo(board);
+	std::vector<uint64_t> ids;
+	for (const db::Row& row : c_.query(std::string("SELECT s.id FROM ") + b.scores + " s JOIN " + b.replays +
+			" r ON r.id = s.id WHERE s." + b.column + " = " + std::to_string(boardId) + " AND s.engine IS NULL")) {
+		ids.push_back(std::stoull(*row[0]));
+	}
+	return ids;
 }
 
 int Keeper::refreshPlayer(uint32_t playerId)

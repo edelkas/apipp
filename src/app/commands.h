@@ -66,6 +66,11 @@ int printScoresStatus(const Config& config);
 int buildPlayersFixture(const Config& config, const std::string& sourceDb, const std::string& out);
 int buildScoresFixture(const Config& config, const std::string& sourceDb, const std::string& out);
 
+// start: keeps the database up to date from the server (docs/pipeline.md)
+// until quit or Ctrl+C at its prompt; background: the process started by
+// --daemon (no prompt; a signal stops it).
+int startPipeline(const Config& config, bool background);
+
 // version: the version, build and libraries.
 int printVersion();
 

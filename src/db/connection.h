@@ -75,6 +75,20 @@ private:
 	MYSQL* mysql_;
 };
 
+// For a thread that uses a connection made on another thread: the client
+// library's per-thread state, set up for its life (mysql_thread_init / _end).
+class ThreadScope {
+public:
+	ThreadScope();
+	~ThreadScope();
+	ThreadScope(const ThreadScope&) = delete;
+	ThreadScope& operator=(const ThreadScope&) = delete;
+};
+
+// Whether an error is the connection's (the server gone, the link lost: a
+// client error, 2000 and up) rather than one statement's.
+inline bool connectionLost(const Error& e) { return e.code() >= 2000 && e.code() < 3000; }
+
 // Rolls back unless committed: a transaction that a throw leaves.
 class Transaction {
 public:

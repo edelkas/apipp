@@ -33,6 +33,14 @@ const BoardInfo& boardInfo(Board board);
 // "level", "episode", "story", "userlevel"; false if `name` is none of them.
 bool parseBoard(const std::string& name, Board& board);
 
+// The order boards are simulated in: levels before the episodes and
+// stories that hold them, so an unfolded level run is only kept when it
+// beats a level run already simulated.
+inline constexpr Board kSimulationOrder[] = {Board::Level, Board::Userlevel, Board::Episode, Board::Story};
+
+// The server's integer score (the time × 1000) in 60ths, rounded.
+inline int64_t serverScore(int score) { return (static_cast<int64_t>(score) * 60 + 500) / 1000; }
+
 // A won level's score (60ths) from its ticks (the winning one included)
 // and gold, as the game's level clock counts: what an unfolded level run
 // scores.
@@ -53,6 +61,7 @@ struct NewRun {
 
 struct Stats {
 	int archived = 0;     // new runs
+	int players = 0;      // new players (archive: the runs' players not seen before)
 	int replays = 0;      // new replays
 	int simulated = 0;    // runs given to ngine
 	int scored = 0;       // ... that ended in a win (a score)
@@ -86,6 +95,9 @@ public:
 
 	// Every board the player has runs on (after a blacklisting).
 	int refreshPlayer(uint32_t playerId);
+
+	// The board's runs with a replay and no engine yet.
+	std::vector<uint64_t> pendingRuns(Board board, uint32_t boardId);
 
 private:
 	bool loadMap(Board board, uint32_t boardId, std::vector<std::string>& blocks, std::string& error);

@@ -4,6 +4,10 @@
 
 namespace db {
 
+ThreadScope::ThreadScope() { mysql_thread_init(); }
+
+ThreadScope::~ThreadScope() { mysql_thread_end(); }
+
 Connection::Connection() : mysql_(nullptr) {}
 
 Connection::~Connection() { close(); }

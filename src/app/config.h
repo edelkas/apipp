@@ -54,11 +54,19 @@ struct Config {
 		std::map<std::string, std::string> paths;
 	} server;
 
+	// The intervals of `apipp start` (docs/pipeline.md), in seconds: 0 is
+	// full throttle (one request after another), -1 turns the task off.
 	struct Userlevels {
-		int newestInterval = 300;       // seconds between reads of each mode's newest page (page 0)
-		int sweepInterval = 3600;       // seconds between reads of one older page, round and round
+		int newestInterval = 300;       // between reads of each mode's newest page (page 0)
+		int sweepInterval = 3600;       // between reads of one older page per mode, round and round
 		unsigned int firstId = 20000;   // ids below are official levels
 	} userlevels;
+
+	struct Scores {
+		int campaignInterval = 20;      // between get_scores of the campaign's boards, round and round
+		int userlevelInterval = 10;     // between get_scores of the userlevels, round and round
+		int replayInterval = 5;         // between get_replay requests, up to the highest replay id known
+	} scores;
 };
 
 // Reads `path` into `config` (keys missing from the file keep their

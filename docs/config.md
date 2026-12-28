@@ -86,8 +86,18 @@ name without `server_url_`: `login`, `query_levels`, `search_levels`,
 | Key | Default | |
 |---|---|---|
 | `newest_interval` | `300` | seconds between reads of each mode's newest page (page 0) |
-| `sweep_interval` | `3600` | seconds between reads of one older page, cycling through them all (names and ++ counts change) |
+| `sweep_interval` | `3600` | seconds between reads of one older page per mode, cycling through them all (names and ++ counts change) |
 | `first_id` | `20000` | ids below are official levels |
 
-`seed userlevels` reads page after page without waiting; the intervals are
-for keeping the table up to date afterwards (not implemented yet).
+## [scores]
+
+| Key | Default | |
+|---|---|---|
+| `campaign_interval` | `20` | seconds between `get_scores` of the campaign's 4,021 boards with scores, round and round (about a day per round) |
+| `userlevel_interval` | `10` | seconds between `get_scores` of the userlevels, round and round (about two weeks per round) |
+| `replay_interval` | `5` | seconds between `get_replay` requests (the three types take turns), up to the highest replay id known |
+
+The intervals of both sections are what `apipp start` keeps
+([pipeline.md](pipeline.md)). `0` is full throttle: one request after
+another (the other tasks still get their turns). `-1` turns the task off.
+`seed userlevels` reads page after page without waiting.

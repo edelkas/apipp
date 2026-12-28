@@ -11,6 +11,10 @@ official server's data. Work in progress. So far:
   best and the ranks kept up to date, and episode and story runs unfolded
   into the level runs they hold; players and scores seeded from an
   archive (fixtures).
+- **Kept up to date** (`apipp start`, docs/pipeline.md): the newest and
+  older userlevel pages, every campaign and userlevel board's top 20, and
+  every replay up to the highest id known, on configurable intervals; new
+  replays archived and simulated as they come.
 - **A Steam client** (`src/steam`): logon with a refresh token or a password,
   app ownership tickets, and the session auth tickets N++'s server checks,
   without the Steam client (docs/steam.md).
@@ -21,12 +25,12 @@ official server's data. Work in progress. So far:
 - **The protocol reference** (docs/protocol.md): every request, its answer
   and the server's quirks, checked against the code and the live server.
 
-Planned: monitoring the server's
-boards and keeping the userlevels up to date, a configurable HTTP API.
+Planned: a configurable HTTP API.
 
 ## Usage
 
 ```
+apipp [--config FILE] start [--daemon]      keep the database up to date (a prompt: help, quit)
 apipp [--config FILE] init                  create the database and its tables
 apipp [--config FILE] upgrade               an older database's schema to this version's
 apipp [--config FILE] seed levels           the official campaign, from the built-in fixture
@@ -50,6 +54,7 @@ solo|coop|race` and `--restart` (from page 0 again); interrupted, it resumes
 at the page it was on. `seed levels` takes `--fixture FILE` for another
 fixture. The `scores` commands are in docs/scores.md (B: `level`, `episode`,
 `story` or `userlevel`); they run ngine, `[general] ngine` in the config.
+`start` and its intervals are in docs/pipeline.md.
 
 ## Building
 
@@ -131,11 +136,12 @@ server is refused, and mock runs use a placeholder account and ticket.
 | `src/app` | the commands, the config, the log, the Steam account |
 | `src/db` | MySQL: the connection, the schema, players, userlevels |
 | `src/scores` | runs: archiving, ngine, bests, ranks, unfolding |
+| `src/pipeline` | `start`'s scheduler, fetcher and processor |
 | `src/levels` | the level list parser, the levels fixture (and its builder) |
 | `src/fixtures` | the players and scores fixtures |
-| `src/util` | files, processes, UTF-8, the progress bar |
+| `src/util` | files, processes, the daemon, UTF-8, the progress bar |
 | `tests/` | unit tests (`apipp_tests`) |
 | `data/levels.bin` | the levels fixture (docs/fixtures.md) |
 | `data/players.bin`, `data/scores.bin` | the players and scores fixtures (docs/fixtures.md) |
 | `npp/` | N++'s code, synced by the reconstruction's `tools/modules/sync_apipp.py`; do not edit here |
-| `docs/` | protocol.md, steam.md, database.md, scores.md, config.md, fixtures.md |
+| `docs/` | protocol.md, steam.md, database.md, scores.md, pipeline.md, config.md, fixtures.md |

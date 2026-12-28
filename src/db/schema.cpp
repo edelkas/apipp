@@ -166,6 +166,21 @@ std::vector<std::string> tablesOfVersion2()
 	};
 }
 
+// Replays whose board the database lacks (schema 4): get_replay named a
+// userlevel we never saw (deleted before it was listed), so its run cannot
+// go into userlevel_scores. type is the server's (0 level or userlevel, 1
+// episode, 2 story). They are attached when the board turns up.
+const char* const kOrphanReplays =
+	"CREATE TABLE IF NOT EXISTS orphan_replays ("
+	" type TINYINT UNSIGNED NOT NULL,"
+	" id INT UNSIGNED NOT NULL,"
+	" board_id INT UNSIGNED NOT NULL,"
+	" player_id INT UNSIGNED NOT NULL,"
+	" data MEDIUMBLOB NOT NULL,"
+	" `timestamp` DATETIME NOT NULL,"
+	" PRIMARY KEY (type, id),"
+	" INDEX board (type, board_id))";
+
 // Every table of the current schema, in creation order.
 std::vector<std::string> allTables()
 {
@@ -173,6 +188,7 @@ std::vector<std::string> allTables()
 	for (const std::string& t : tablesOfVersion2()) {
 		tables.push_back(t);
 	}
+	tables.push_back(kOrphanReplays);
 	return tables;
 }
 
@@ -183,6 +199,7 @@ std::vector<std::vector<std::string>> upgradeSteps()
 	return {
 		tablesOfVersion2(), // 1 -> 2: the scores and replays
 		{"ALTER TABLE aliases MODIFY replaced_at DATETIME NULL"}, // 2 -> 3: an alias's time can be unknown
+		{kOrphanReplays},                                         // 3 -> 4: replays of unknown boards
 	};
 }
 

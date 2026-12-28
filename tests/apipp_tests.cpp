@@ -2,9 +2,11 @@
 // UTF-8 cleaning, the level list parser, the fixture format. No framework:
 // each CHECK reports and counts its failure.
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -15,8 +17,11 @@
 #include <io.h>
 #endif
 
+#include "app/config.h"
 #include "db/players.h"
 #include "fixtures/fixtures.h"
+#include "pipeline/scheduler.h"
+#include "scores/answers.h"
 #include "levels/fixture.h"
 #include "levels/level_list.h"
 #include "scores/ngine.h"
@@ -301,6 +306,201 @@ void testProcess(const char* self)
 	CHECK(util::runProgram({"apipp-no-such-program-here"}, "", error) != 0);
 }
 
+// The pipeline's scheduler, on a simulated clock: requests of 0.4 s.
+void testScheduler()
+{
+	struct Run {
+		int task;
+		double lateness; // how long after it was due it started
+	};
+	auto simulate = [](pipeline::Scheduler& s, const std::vector<bool>& work, double until, std::vector<Run>& runs) {
+		double now = 0;
+		while (now < until) {
+			double wait = 0;
+			const int t = s.pick(now, work, wait);
+			if (t < 0) {
+				if (wait < 0) {
+					break;
+				}
+				now += wait;
+				continue;
+			}
+			runs.push_back({t, now - s.due(t)});
+			now += 0.4;
+			s.ran(t, now - 0.4, now);
+		}
+	};
+	auto tally = [](const std::vector<Run>& runs, int task, double& worst) {
+		int n = 0;
+		worst = 0;
+		for (const Run& r : runs) {
+			if (r.task == task) {
+				n++;
+				worst = std::max(worst, r.lateness);
+			}
+		}
+		return n;
+	};
+
+	// Periodic tasks keep their cadence beside two at full throttle, which
+	// share the rest; a periodic one waits at most for one request of each
+	// other task.
+	{
+		pipeline::Scheduler s;
+		const int every20 = s.add("every 20 s", 20, 0);
+		const int every5 = s.add("every 5 s", 5, 0);
+		const int full1 = s.add("full throttle", 0, 0);
+		const int full2 = s.add("full throttle too", 0, 0);
+		const int off = s.add("off", -1, 0);
+		std::vector<Run> runs;
+		simulate(s, {true, true, true, true, true}, 3600, runs);
+		double worst20 = 0, worst5 = 0, worstFull = 0;
+		CHECK(tally(runs, every20, worst20) >= 179 && tally(runs, every20, worst20) <= 181);
+		CHECK(tally(runs, every5, worst5) >= 719 && tally(runs, every5, worst5) <= 721);
+		CHECK(worst20 <= 1.2 + 1e-9 && worst5 <= 1.2 + 1e-9);
+		const int a = tally(runs, full1, worstFull), b = tally(runs, full2, worstFull);
+		CHECK(a + b + 180 + 720 >= static_cast<int>(3600 / 0.4) - 2);
+		CHECK(a - b <= 1 && b - a <= 1);
+		CHECK(tally(runs, off, worstFull) == 0);
+	}
+	// Without full-throttle tasks: idle time between requests, no bursts.
+	{
+		pipeline::Scheduler s;
+		const int every10 = s.add("every 10 s", 10, 0);
+		std::vector<Run> runs;
+		simulate(s, {true}, 100, runs);
+		double worst = 0;
+		CHECK(tally(runs, every10, worst) == 10 && worst < 1e-9);
+	}
+	// A task without work is not picked; nothing due: the wait until one is.
+	{
+		pipeline::Scheduler s;
+		s.add("no work", 0, 0);
+		const int later = s.add("later", 30, 0);
+		double wait = 0;
+		CHECK(s.pick(0, {false, true}, wait) == later);
+		s.ran(later, 0, 0.4);
+		CHECK(s.pick(1, {false, true}, wait) == -1 && wait > 28.9 && wait < 29.1);
+		CHECK(s.pick(1, {false, false}, wait) == -1 && wait < 0);
+	}
+	// A periodic task that starts far behind (after an outage) runs once,
+	// then an interval later: no turns made up.
+	{
+		pipeline::Scheduler s;
+		const int t = s.add("every 5 s", 5, 0);
+		double wait = 0;
+		CHECK(s.pick(100, {true}, wait) == t);
+		s.ran(t, 100, 100.4);
+		CHECK(s.pick(100.4, {true}, wait) == -1 && wait > 4.5 && wait < 4.7);
+		CHECK(s.pick(105, {true}, wait) == t);
+		s.ran(t, 105, 105.4);
+		CHECK(s.pick(105.4, {true}, wait) == -1 && wait > 4.5 && wait < 4.7);
+	}
+	// Due at once at the start, several periodic tasks run one after another,
+	// then each on its own cadence (no task runs twice in a row).
+	{
+		pipeline::Scheduler s;
+		for (int k = 0; k < 9; k++) {
+			s.add("task", 5, 0);
+		}
+		std::vector<Run> runs;
+		simulate(s, std::vector<bool>(9, true), 60, runs);
+		bool twice = false;
+		for (size_t k = 1; k < runs.size(); k++) {
+			twice = twice || runs[k].task == runs[k - 1].task;
+		}
+		CHECK(!twice && runs.size() >= 9 * 11 && runs.size() <= 9 * 12);
+	}
+}
+
+// Failed requests: the pause, and when an item is passed over.
+void testFailurePolicy()
+{
+	// retries 3 (4 tries), delay 10 s, at most 300 s.
+	{
+		pipeline::FailurePolicy f(3, 10, 300);
+		CHECK(!f.failed(1, 0) && f.pauseUntil() == 10);
+		CHECK(!f.failed(1, 10) && f.pauseUntil() == 30);  // 20 s: the second in a row
+		CHECK(!f.failed(1, 30) && f.pauseUntil() == 70);  // 40 s
+		// An outage: nothing has succeeded since the item first failed, so
+		// it is never passed over, however often it fails.
+		bool passed = false;
+		for (int k = 0; k < 20; k++) {
+			passed = passed || f.failed(1, 100 + k * 300);
+		}
+		CHECK(!passed && f.pauseUntil() == 100 + 19 * 300 + 300); // capped at 300 s
+		f.succeeded(2, 7000);
+		CHECK(f.pauseUntil() == 0);
+	}
+	// One item fails while others succeed: passed over at its 4th failure.
+	{
+		pipeline::FailurePolicy f(3, 10, 300);
+		CHECK(!f.failed(5, 0));
+		f.succeeded(6, 1);
+		CHECK(!f.failed(5, 2));
+		f.succeeded(7, 3);
+		CHECK(!f.failed(5, 4));
+		f.succeeded(6, 5);
+		CHECK(f.failed(5, 6));   // the 4th: passed over
+		CHECK(!f.failed(5, 7));  // the next item there starts its own count
+		// Another item's success does not reset this one's count.
+		f.succeeded(6, 8);
+		CHECK(!f.failed(5, 9) && !f.failed(5, 10) && f.failed(5, 11));
+	}
+	// retries 0: passed over at a failure once something succeeded after
+	// the item's first failure.
+	{
+		pipeline::FailurePolicy f(0, 0, 300);
+		CHECK(!f.failed(1, 0));  // nothing succeeded yet
+		f.succeeded(2, 1);
+		CHECK(f.failed(1, 2));   // a success came after its first failure
+		CHECK(!f.failed(3, 3));  // a new item: nothing succeeded since it first failed
+		f.succeeded(4, 4);
+		CHECK(f.failed(3, 5) && f.pauseUntil() > 5);
+	}
+}
+
+// What the server sends for a board without scores.
+void testAnswers()
+{
+	CHECK(scores::emptyBoard("{\"scores\": [], \"query_type\": 0, \"level_id\": 99999999}", 0, 99999999));
+	CHECK(scores::emptyBoard("{\"scores\":[],\"query_type\":0,\"episode_id\":12}", 1, 12));
+	CHECK(!scores::emptyBoard("{\"scores\":[],\"query_type\":0,\"episode_id\":12}", 0, 12));
+	CHECK(!scores::emptyBoard("{\"scores\":[],\"query_type\":0,\"level_id\":13}", 0, 12));
+	CHECK(!scores::emptyBoard("{\"scores\":[],\"query_type\":1,\"level_id\":12}", 0, 12));
+	CHECK(!scores::emptyBoard("{\"scores\":[{\"score\":1}],\"query_type\":0,\"level_id\":12}", 0, 12));
+	CHECK(!scores::emptyBoard("", 0, 12));
+	CHECK(!scores::emptyBoard("-1", 0, 12));
+	const std::map<int, std::string> names =
+		scores::fullNames("{\"scores\":[{\"replay_id\":5,\"user_name\":\"a long name, longer than 16\"}]}");
+	CHECK(names.size() == 1 && names.at(5) == "a long name, longer than 16");
+	CHECK(scores::serverScore(179950) == 10797); // 179.950 s
+}
+
+// The intervals: 0 (full throttle) and -1 (off) are allowed.
+void testConfig()
+{
+	const std::filesystem::path file = std::filesystem::temp_directory_path() / "apipp_tests_config.toml";
+	auto load = [&file](const std::string& text, app::Config& config, std::string& error) {
+		FILE* f = std::fopen(file.string().c_str(), "wb");
+		std::fwrite(text.data(), 1, text.size(), f);
+		std::fclose(f);
+		return app::loadConfig(file.string(), config, error);
+	};
+	app::Config config;
+	std::string error;
+	CHECK(load("", config, error) && config.scores.campaignInterval == 20 && config.scores.userlevelInterval == 10 &&
+		config.scores.replayInterval == 5 && config.userlevels.newestInterval == 300);
+	app::Config c2;
+	CHECK(load("[scores]\ncampaign_interval = 0\nreplay_interval = -1\n[userlevels]\nsweep_interval = 0\n", c2, error) &&
+		c2.scores.campaignInterval == 0 && c2.scores.replayInterval == -1 && c2.userlevels.sweepInterval == 0);
+	app::Config c3;
+	CHECK(!load("[scores]\nreplay_interval = -2\n", c3, error));
+	app::Config c4;
+	CHECK(!load("[scores]\nreplays = 5\n", c4, error));
+	std::filesystem::remove(file);
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -322,6 +522,10 @@ int main(int argc, char** argv)
 	testSeedNames();
 	testArchiveFixtures();
 	testProcess(argv[0]);
+	testScheduler();
+	testFailurePolicy();
+	testAnswers();
+	testConfig();
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures == 0 ? 0 : 1;
 }

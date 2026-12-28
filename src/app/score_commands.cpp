@@ -8,7 +8,7 @@
 #include <map>
 #include <thread>
 
-#include <nlohmann/json.hpp>
+#include "scores/answers.h"
 
 #include "app/log.h"
 #include "app/steam_account.h"
@@ -45,8 +45,9 @@ void openCurrent(const Config& config, db::Connection& c)
 	db::requireSchema(c);
 }
 
-// The server's integer score (× 1000) in 60ths, rounded.
-int64_t serverScore(int score) { return (static_cast<int64_t>(score) * 60 + 500) / 1000; }
+using scores::fullNames;
+using scores::kSimulationOrder;
+using scores::serverScore;
 
 std::string boardLabel(Board board, uint32_t id) { return std::string(scores::boardInfo(board).name) + " " + std::to_string(id); }
 
@@ -82,41 +83,6 @@ bool retrying(const Config& config, const std::string& what, Request request, Ch
 	}
 	return false;
 }
-
-// The whole names in a get_scores answer, by replay id (the game's rows
-// keep 16 bytes of each).
-std::map<int, std::string> fullNames(const std::string& body)
-{
-	std::map<int, std::string> names;
-	try {
-		const nlohmann::json j = nlohmann::json::parse(body);
-		for (const nlohmann::json& row : j.at("scores")) {
-			if (row.contains("replay_id") && row["replay_id"].is_number_integer() && row.contains("user_name") &&
-				row["user_name"].is_string()) {
-				names[row["replay_id"].get<int>()] = row["user_name"].get<std::string>();
-			}
-		}
-	} catch (const nlohmann::json::exception&) {
-		names.clear(); // the game's rows' names, then
-	}
-	return names;
-}
-
-// The runs of a board in `ids` that have a replay and no engine yet.
-std::vector<uint64_t> pendingRuns(db::Connection& c, const BoardInfo& b, uint32_t boardId)
-{
-	std::vector<uint64_t> ids;
-	for (const db::Row& row : c.query(std::string("SELECT s.id FROM ") + b.scores + " s JOIN " + b.replays +
-			" r ON r.id = s.id WHERE s." + b.column + " = " + std::to_string(boardId) + " AND s.engine IS NULL")) {
-		ids.push_back(std::stoull(*row[0]));
-	}
-	return ids;
-}
-
-// The order boards are simulated in: levels before the episodes and
-// stories that hold them, so an unfolded level run is only kept when it
-// beats a level run already scored.
-const Board kSimulationOrder[] = {Board::Level, Board::Userlevel, Board::Episode, Board::Story};
 
 } // namespace
 
@@ -275,7 +241,7 @@ int fetchScores(const Config& config, const std::string& boardName, uint32_t fir
 					std::to_string(late.first) + "," + db::Connection::blob(late.second) + ")"));
 			}
 			if (simulate) {
-				if (!keeper.simulateBoard(board, id, pendingRuns(c, b, id), stats, error)) {
+				if (!keeper.simulateBoard(board, id, keeper.pendingRuns(board, id), stats, error)) {
 					APIPP_LOG_ERROR("scores fetch: %s", error.c_str());
 					rc = 1;
 				}
@@ -336,7 +302,7 @@ int simulateScores(const Config& config, const std::string& boardName, int64_t o
 					ids.push_back(std::stoull(*row[0]));
 				}
 			} else {
-				ids = pendingRuns(c, b, boards[i].second);
+				ids = keeper.pendingRuns(boards[i].first, boards[i].second);
 			}
 			std::string error;
 			if (!keeper.simulateBoard(boards[i].first, boards[i].second, ids, total, error)) {
@@ -591,6 +557,32 @@ int printScoresStatus(const Config& config)
 			seededPlayers.empty() ? "never" : (seededPlayers + " (fixture " + db::metadata(c, db::kKeyPlayersFixture) + ")").c_str(),
 			seededScores.empty() ? "never" : (seededScores + " (fixture " + db::metadata(c, db::kKeyScoresFixture) + ")").c_str(),
 			newest.empty() ? "never" : newest.c_str());
+
+		// `apipp start`'s cursors (docs/pipeline.md) and the orphan replays.
+		const std::string started = db::metadata(c, "pipeline_started_at");
+		if (!started.empty()) {
+			auto value = [&c](const std::string& key, const char* fallback) {
+				const std::string v = db::metadata(c, key);
+				return v.empty() ? std::string(fallback) : v;
+			};
+			std::printf("Pipeline: last started %s (UTC, process %s); next: campaign board %s, userlevel board %s, "
+				"sweep pages solo %s, coop %s, race %s; replays level %s, episode %s, story %s\n",
+				started.c_str(), value("pipeline_pid", "?").c_str(), value("pipeline_campaign_next", "the first").c_str(),
+				value("pipeline_userlevel_next", "the first").c_str(), value("pipeline_sweep_solo_page", "1").c_str(),
+				value("pipeline_sweep_coop_page", "1").c_str(), value("pipeline_sweep_race_page", "1").c_str(),
+				value("pipeline_replays_level_next", "0").c_str(), value("pipeline_replays_episode_next", "0").c_str(),
+				value("pipeline_replays_story_next", "0").c_str());
+		}
+		const std::vector<db::Row> orphans = c.query("SELECT type, COUNT(*) FROM orphan_replays GROUP BY type ORDER BY type");
+		if (!orphans.empty()) {
+			std::string text;
+			for (const db::Row& row : orphans) {
+				const int type = std::atoi(row[0]->c_str());
+				text += std::string(text.empty() ? "" : ", ") + *row[1] + " " +
+					(type == 0 ? "level" : type == 1 ? "episode" : "story");
+			}
+			std::printf("Orphan replays (their board is not in the database): %s\n", text.c_str());
+		}
 		return 0;
 	} catch (const db::Error& e) {
 		APIPP_LOG_ERROR("scores status: %s", e.what());

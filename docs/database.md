@@ -5,7 +5,8 @@ DUPLICATE KEY UPDATE`; tested with MySQL 9.7). `apipp init` creates the
 database (utf8mb4) and the tables below. The schema's version is kept in
 `metadata` (`schema_version`). `apipp upgrade` takes an older database to
 this build's version, one step at a time (version 1 to 2 adds the scores
-and replays tables; 2 to 3 lets an alias's `replaced_at` be NULL). The other commands refuse a database at another
+and replays tables; 2 to 3 lets an alias's `replaced_at` be NULL; 3 to 4
+adds `orphan_replays`). The other commands refuse a database at another
 version. `init` creates missing tables only at the current version.
 
 Conventions:
@@ -20,8 +21,8 @@ Conventions:
 - `scores` columns are denormalized: the count of non-obsolete scores of
   players not blacklisted, kept up to date ([scores.md](scores.md)).
 
-Schema version 3. Version 2 had `aliases.replaced_at` NOT NULL; version 1
-had no scores and replays tables.
+Schema version 4. Version 3 had no `orphan_replays`; version 2 had
+`aliases.replaced_at` NOT NULL; version 1 had no scores and replays tables.
 
 ## metadata
 
@@ -36,7 +37,7 @@ Keys so far:
 
 | Key | Value |
 |---|---|
-| `schema_version` | `3` |
+| `schema_version` | `4` |
 | `created_at` | when `init` made the tables |
 | `upgraded_at_<version>` | when `upgrade` reached that version |
 | `levels_seeded_at` | when `seed levels` last ran |
@@ -46,6 +47,14 @@ Keys so far:
 | `seed_userlevels_<mode>_done_at` | when that mode's seeding reached the end |
 | `players_seeded_at`, `players_fixture_crc32` | when `seed players` last ran, and its fixture's CRC-32 |
 | `scores_seeded_at`, `scores_fixture_crc32` | when `seed scores` last ran, and its fixture's CRC-32 |
+| `pipeline_started_at`, `pipeline_pid` | when `start` last started, and its process id |
+| `pipeline_sweep_<mode>_page` | the next older userlevel page `start` reads for solo, coop or race (from 1) |
+| `pipeline_campaign_next` | the next campaign board it reads, as `level 12`, `episode 3` or `story 0` |
+| `pipeline_userlevel_next` | the next userlevel board: the lowest userlevel id from this one up |
+| `pipeline_replays_<type>_next` | the next replay id it asks for, for `level` (and userlevels), `episode` and `story` |
+
+Each `pipeline_` cursor is saved once the answers before it are stored
+([pipeline.md](pipeline.md)).
 
 ## stories, episodes, levels
 
@@ -174,7 +183,9 @@ One row per run ever seen on a board, kept when the player improves
 
 Indexes: (board, `rank`) for a board in order, (`player_id`, board) for a
 player's runs. Only `score`, `frame_count`, `gold_count`, `engine`,
-`rank`, `tied_rank` and `obsolete` change after a run is added.
+`rank`, `tied_rank` and `obsolete` change after a run is added, and
+`og_score` once: a run first seen through `get_replay` has none until a
+board lists it.
 
 Replay ids are per type on the server (a level replay and an episode replay
 can share an id), so the four tables are separate id spaces. Userlevels
@@ -190,3 +201,22 @@ and levels share one: they are both the level type.
 `level_replays` holds the userlevels' replays too. MEDIUMBLOB holds up to
 16 MiB. The game's own limits are far lower: 0x8000 compressed bytes for a
 story, less for the others. Unfolded level runs have no row here.
+
+## orphan_replays
+
+Replays whose board the database lacks (schema 4). `get_replay` can name a
+userlevel never listed (deleted from the server before `seed userlevels`
+ran); its run cannot go into `userlevel_scores` (the foreign key), so the
+replay waits here. When a userlevel page brings that userlevel, `start`
+stores the run and replay and simulates them.
+
+| Column | Type | |
+|---|---|---|
+| `type` | TINYINT UNSIGNED | the server's replay type: 0 level (or userlevel), 1 episode, 2 story |
+| `id` | INT UNSIGNED | the replay id; primary key (`type`, `id`) |
+| `board_id` | INT UNSIGNED | the board the replay's header names; indexed with `type` |
+| `player_id` | INT UNSIGNED | the player the header names |
+| `data` | MEDIUMBLOB | the replay, as in the replays tables |
+| `timestamp` | DATETIME | when it was archived |
+
+The replay sweep counts these as archived (it does not ask for them again).

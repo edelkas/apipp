@@ -116,7 +116,7 @@ Not handled yet:
 | `scores fetch --board B --id N [--to M] [--no-simulate]` | Fetches boards N to M from the server: the global top 20, the new runs, their replays and players, then simulates and updates each board. |
 | `scores simulate [--board B [--id N]] [--redo]` | Simulates the runs with a replay and no `engine`. `--redo` does every run with a replay (after an ngine update, say). |
 | `scores refresh [--board B [--id N]]` | Recomputes the bests, ranks and counts from the stored scores. |
-| `scores status` | A summary: per board type, the runs, replays, simulated, scored and failed runs, how ngine's scores compare with the server's, obsolete and ranked runs; the unfolded runs, engines, replay sizes, boards, players and seeds. |
+| `scores status` | A summary: per board type, the runs, replays, simulated, scored and failed runs, how ngine's scores compare with the server's, obsolete and ranked runs; the unfolded runs, engines, replay sizes, boards, players and seeds; `start`'s cursors and the orphan replays. |
 | `seed scores --fixture FILE` | Adds an archive's runs and replays (docs/fixtures.md). It does not simulate them: `scores simulate` does that afterwards. |
 | `blacklist --id N [--reason TEXT]`, `blacklist --id N --remove` | Then re-ranks the player's boards. |
 

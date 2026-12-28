@@ -60,7 +60,14 @@ retry_delay = 10             # seconds between them
 [server.paths]
 # get_scores = "get_scores"
 
+# The intervals of `apipp start`, in seconds: 0 is full throttle (one
+# request after another), -1 turns the task off.
 [userlevels]
 newest_interval = 300        # seconds between reads of each mode's newest page
-sweep_interval = 3600        # seconds between reads of one older page, round and round
+sweep_interval = 3600        # seconds between reads of one older page per mode, round and round
 first_id = 20000             # ids below are official levels
+
+[scores]
+campaign_interval = 20       # get_scores of the campaign's boards, round and round
+userlevel_interval = 10      # get_scores of the userlevels, round and round
+replay_interval = 5          # get_replay, up to the highest replay id known
