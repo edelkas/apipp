@@ -96,6 +96,7 @@ name without `server_url_`: `login`, `query_levels`, `search_levels`,
 | `campaign_interval` | `20` | seconds between `get_scores` of the campaign's 4,021 boards with scores, round and round (about a day per round) |
 | `userlevel_interval` | `10` | seconds between `get_scores` of the userlevels, round and round (about two weeks per round) |
 | `replay_interval` | `5` | seconds between `get_replay` requests (the three types take turns), up to the highest replay id known |
+| `replay_retry_interval` | `86400` | seconds before a replay whose `get_replay` failed every try (noted in `failed_replays`) is asked for again; -1: noted, never retried. Retries go before the sweep, on the replay task's turns |
 
 The intervals of both sections are what `apipp start` keeps
 ([pipeline.md](pipeline.md)). `0` is full throttle: one request after

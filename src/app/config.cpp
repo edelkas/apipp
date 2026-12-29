@@ -229,6 +229,7 @@ bool loadConfig(const std::string& path, Config& config, std::string& error)
 	scores.integer("campaign_interval", config.scores.campaignInterval, -1, 86400 * 7);
 	scores.integer("userlevel_interval", config.scores.userlevelInterval, -1, 86400 * 7);
 	scores.integer("replay_interval", config.scores.replayInterval, -1, 86400 * 7);
+	scores.integer("replay_retry_interval", config.scores.replayRetryInterval, -1, 86400 * 365);
 	scores.finish();
 
 	if (!error.empty()) {

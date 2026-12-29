@@ -9,13 +9,17 @@
 #include <csignal>
 #include <cstdio>
 #include <deque>
-#include <iostream>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <thread>
 
 #ifdef _WIN32
 #include <windows.h>
+#else
+#include <cerrno>
+#include <poll.h>
+#include <unistd.h>
 #endif
 
 #include "app/log.h"
@@ -60,14 +64,86 @@ const char* const kHelp =
 	"  help  this list\n"
 	"  quit  stop (Ctrl+C too): the request in flight ends, and what was fetched is stored\n";
 
-// The lines typed at the prompt, read on a thread of their own (it may stay
-// blocked in the read when apipp ends).
+// The lines typed at the prompt, read on a thread of their own. Not through
+// stdio: a read blocked in std::getline holds stdin's lock, and exit()
+// waits for it, so apipp stopped by a signal would hang while its input
+// stays open (a supervisor's pipe, say).
 struct Input {
 	std::mutex lock;
 	std::condition_variable changed;
 	std::deque<std::string> lines;
 	bool closed = false;
+	std::atomic<bool> done{false}; // the prompt is over: the reader ends (POSIX)
 };
+
+// Reads the standard input into `input` until it closes (or, on POSIX,
+// until input->done).
+void readInput(const std::shared_ptr<Input>& input)
+{
+	std::string pending;
+	auto deliver = [&](const char* data, size_t n) {
+		pending.append(data, n);
+		size_t end;
+		bool any = false;
+		while ((end = pending.find('\n')) != std::string::npos) {
+			std::lock_guard<std::mutex> guard(input->lock);
+			input->lines.push_back(pending.substr(0, end));
+			pending.erase(0, end + 1);
+			any = true;
+		}
+		if (any) {
+			input->changed.notify_all();
+		}
+	};
+	char buffer[512];
+#ifdef _WIN32
+	// (A ReadFile still blocked when apipp ends does not hold it up.)
+	const HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+	for (;;) {
+		DWORD n = 0;
+		if (!ReadFile(in, buffer, sizeof buffer, &n, nullptr)) {
+			if (GetLastError() == ERROR_OPERATION_ABORTED) {
+				continue; // Ctrl+C at the console
+			}
+			break;
+		}
+		if (n == 0) {
+			break;
+		}
+		deliver(buffer, n);
+	}
+#else
+	while (!input->done) {
+		pollfd fd = {STDIN_FILENO, POLLIN, 0};
+		const int ready = poll(&fd, 1, 250);
+		if (ready < 0 && errno == EINTR) {
+			continue;
+		}
+		if (ready == 0) {
+			continue;
+		}
+		if (ready < 0) {
+			break;
+		}
+		const ssize_t n = read(STDIN_FILENO, buffer, sizeof buffer);
+		if (n < 0 && (errno == EINTR || errno == EAGAIN)) {
+			continue;
+		}
+		if (n <= 0) {
+			break;
+		}
+		deliver(buffer, static_cast<size_t>(n));
+	}
+#endif
+	if (!pending.empty()) {
+		deliver("\n", 1); // a last line without its newline
+	}
+	{
+		std::lock_guard<std::mutex> guard(input->lock);
+		input->closed = true;
+	}
+	input->changed.notify_all();
+}
 
 std::string trimmed(const std::string& s)
 {
@@ -88,21 +164,20 @@ void prompt()
 void runPrompt(const pipeline::Pipeline& p)
 {
 	auto input = std::make_shared<Input>();
-	std::thread([input] {
-		std::string line;
-		while (std::getline(std::cin, line)) {
-			{
-				std::lock_guard<std::mutex> guard(input->lock);
-				input->lines.push_back(line);
-			}
-			input->changed.notify_all();
-		}
+	std::thread reader([input] { readInput(input); });
+	struct Finish {
+		std::shared_ptr<Input> input;
+		std::thread& reader;
+		~Finish()
 		{
-			std::lock_guard<std::mutex> guard(input->lock);
-			input->closed = true;
+			input->done = true;
+#ifdef _WIN32
+			reader.detach(); // may stay in ReadFile: the process ends anyway
+#else
+			reader.join(); // ends within its poll timeout
+#endif
 		}
-		input->changed.notify_all();
-	}).detach();
+	} finish{input, reader};
 	prompt();
 	bool closedSaid = false;
 	for (;;) {

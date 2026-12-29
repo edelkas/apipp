@@ -66,6 +66,7 @@ struct Config {
 		int campaignInterval = 20;      // between get_scores of the campaign's boards, round and round
 		int userlevelInterval = 10;     // between get_scores of the userlevels, round and round
 		int replayInterval = 5;         // between get_replay requests, up to the highest replay id known
+		int replayRetryInterval = 86400; // before a failed replay (every try) is asked for again; -1 never
 	} scores;
 };
 

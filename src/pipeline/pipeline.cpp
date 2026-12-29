@@ -106,6 +106,7 @@ struct Result {
 	int type = 0;
 	uint32_t replayId = 0;
 	bool found = false; // false: the server has none by that id
+	bool retry = false; // a failed replay asked for again (in failed_replays)
 	uint32_t levelId = 0;
 	uint32_t playerId = 0;
 	std::string data;
@@ -122,6 +123,7 @@ struct TaskState {
 	int mode;              // Newest, Sweep: the mode
 	uint64_t item = 0;     // the item of the last request (a page, a board index, an id)
 	int type = 0;          // Replays: its type
+	bool retrying = false; // Replays: the last request retried a failed replay
 	// The replay task has a current item per type (they take turns).
 	int slot() const { return task == Task::Replays ? type : 0; }
 };
@@ -170,6 +172,9 @@ struct Counters {
 	uint64_t scored = 0;
 	uint64_t unfolded = 0;
 	uint64_t notStored = 0;
+	uint64_t replaysFailed = 0;  // noted in failed_replays
+	uint64_t retries = 0;        // failed replays asked for again
+	uint64_t resolved = 0;       // ... answered (the replay, or none by that id)
 };
 
 } // namespace
@@ -195,6 +200,10 @@ struct Pipeline::Impl {
 	std::atomic<uint64_t> replayNext[3];
 	std::atomic<int64_t> replayMax[3]; // the highest replay id known, -1 for none
 	int replayTurn = 0;
+	uint64_t failedCount = 0;   // failed_replays at open()
+	uint64_t failedDue = 0;     // ... due for a retry then
+	bool retryDue = false;      // a failed replay's retry is due
+	double nextRetryCheck = 0;  // when to look again
 	FailurePolicy failures{0, 0, kLongestPause};
 	double pauseUntil = 0;
 
@@ -337,6 +346,12 @@ struct Pipeline::Impl {
 			replayMax[type] = std::stoll(fc.scalar(kMaxima[type]));
 		}
 		orphanCount = std::stoull(pc.scalar("SELECT COUNT(*) FROM orphan_replays"));
+		const std::vector<db::Row> failed = fc.query("SELECT COUNT(*), COALESCE(SUM(next_retry_at <= UTC_TIMESTAMP()), 0) "
+			"FROM failed_replays");
+		failedCount = std::stoull(*failed[0][0]);
+		failedDue = std::stoull(*failed[0][1]);
+		retryDue = failedDue > 0 && config.scores.replayRetryInterval >= 0;
+		nextRetryCheck = 0;
 
 		// The tasks, in the order ties go.
 		const double now = seconds();
@@ -390,6 +405,13 @@ struct Pipeline::Impl {
 				" (known up to " + std::to_string(replayMax[type].load()) + ")";
 		}
 		out += "\n";
+		if (failedCount > 0) {
+			out += thousands(failedCount) + " replays failed every try earlier (failed_replays); " +
+				(config.scores.replayRetryInterval < 0
+						? std::string("not retried (replay_retry_interval = -1)")
+						: thousands(failedDue) + " due again now, each retried " + every(config.scores.replayRetryInterval)) +
+				"\n";
+		}
 		if (!leftover.empty()) {
 			out += thousands(leftoverRuns) + " runs with a replay on " + thousands(leftover.size()) +
 				" boards are not simulated yet: done when nothing else waits\n";
@@ -435,6 +457,9 @@ struct Pipeline::Impl {
 		case Task::UserlevelScores:
 			return hasUserlevels;
 		case Task::Replays:
+			if (retryDue) {
+				return true;
+			}
 			for (int type = 0; type < 3; type++) {
 				if (static_cast<int64_t>(replayNext[type]) <= replayMax[type]) {
 					return true;
@@ -454,6 +479,20 @@ struct Pipeline::Impl {
 			if (now < pauseUntil) {
 				sleepFor(pauseUntil - now);
 				continue;
+			}
+			// Whether a failed replay is due again (looked at once a minute).
+			if (config.scores.replayRetryInterval >= 0 && now >= nextRetryCheck) {
+				nextRetryCheck = now + 60;
+				try {
+					retryDue = !fc.query("SELECT 1 FROM failed_replays WHERE next_retry_at <= UTC_TIMESTAMP() LIMIT 1")
+						.empty();
+				} catch (const db::Error& e) {
+					if (db::connectionLost(e)) {
+						fail(std::string("the database: ") + e.what());
+						break;
+					}
+					APIPP_LOG_ERROR("failed replays: %s", e.what());
+				}
 			}
 			std::vector<bool> work(tasks.size());
 			for (size_t i = 0; i < tasks.size(); i++) {
@@ -485,18 +524,20 @@ struct Pipeline::Impl {
 				(finished - now) * 1000, now - scheduler.due(i));
 			scheduler.ran(i, now, finished);
 			// The item's key: the task, and for replays the type (each type
-			// has its own current id).
-			const int key = i * 3 + t.slot();
+			// has its own current id); retries of failed replays apart.
+			const int key = t.retrying ? 1000 + t.type : i * 3 + t.slot();
 			if (outcome == Outcome::Done) {
 				failures.succeeded(key, finished);
 				continue;
 			}
 			count([](Counters& c) { c.failures++; });
 			APIPP_LOG_WARNING("%s: %s", what.c_str(), why.c_str());
-			if (failures.failed(key, finished)) {
+			// (A retry that fails again was noted in failed_replays and is
+			// asked for at its next turn: nothing to pass over.)
+			if (failures.failed(key, finished) && !t.retrying) {
 				APIPP_LOG_WARNING("%s: passed over after %d tries", what.c_str(), config.server.retries + 1);
 				count([](Counters& c) { c.skipped++; });
-				skip(t);
+				skip(t, why);
 			}
 			pauseUntil = failures.pauseUntil();
 		}
@@ -524,7 +565,14 @@ struct Pipeline::Impl {
 		return Outcome::Idle;
 	}
 
-	void skip(TaskState& t)
+	// When the next retry of a failed replay is due, as SQL.
+	std::string nextRetrySql() const
+	{
+		return config.scores.replayRetryInterval < 0 ? std::string("NULL")
+			: "UTC_TIMESTAMP() + INTERVAL " + std::to_string(config.scores.replayRetryInterval) + " SECOND";
+	}
+
+	void skip(TaskState& t, const std::string& why)
 	{
 		switch (t.task) {
 		case Task::Newest:
@@ -542,6 +590,19 @@ struct Pipeline::Impl {
 			pushCursor(kKeyUserlevel, std::to_string(userlevelNext));
 			break;
 		case Task::Replays:
+			// Noted, to be asked for again (the sweep only goes up).
+			try {
+				fc.exec("INSERT INTO failed_replays (type, id, failures, first_failed_at, last_failed_at, next_retry_at, "
+					"last_error) VALUES (" + std::to_string(t.type) + "," + std::to_string(t.item) + "," +
+					std::to_string(config.server.retries + 1) + ", UTC_TIMESTAMP(), UTC_TIMESTAMP(), " + nextRetrySql() + "," +
+					fc.quote(why.substr(0, 255)) + ") AS new ON DUPLICATE KEY UPDATE failures = failed_replays.failures + "
+					"new.failures, last_failed_at = new.last_failed_at, next_retry_at = new.next_retry_at, "
+					"last_error = new.last_error");
+				count([](Counters& c) { c.replaysFailed++; });
+			} catch (const db::Error& e) {
+				APIPP_LOG_ERROR("get_replay %s %llu: not noted in failed_replays: %s", kTypeNames[t.type],
+					static_cast<unsigned long long>(t.item), e.what());
+			}
 			replayNext[t.type] = t.item + 1;
 			pushCursor(replayKey(t.type), std::to_string(t.item + 1));
 			break;
@@ -690,8 +751,85 @@ struct Pipeline::Impl {
 		return id;
 	}
 
+	// One get_replay: the replay, or none by that id (true), or a failure.
+	bool askReplay(int type, uint64_t id, Result& r, std::string& why)
+	{
+		count([](Counters& c) {
+			c.requests++;
+			c.replaysAsked++;
+		});
+		const gameside::Answer a = gameside::getReplay(static_cast<unsigned int>(id), type, waitMs);
+		if (!transportOk(a, why)) {
+			return false;
+		}
+		r.kind = Kind::Replay;
+		r.type = type;
+		r.replayId = static_cast<uint32_t>(id);
+		if (a.body.empty()) {
+			r.found = false; // the server has no replay by that id
+		} else if (a.replay.matched && !a.replay.data.empty() && a.replay.replayId == id && a.replay.levelId >= 0 &&
+			a.replay.playerId >= 0) {
+			r.found = true;
+			r.levelId = static_cast<uint32_t>(a.replay.levelId);
+			r.playerId = static_cast<uint32_t>(a.replay.playerId);
+			r.data = a.replay.data;
+		} else {
+			why = "not the replay asked for (" + std::to_string(a.body.size()) + " bytes)";
+			return false;
+		}
+		return true;
+	}
+
+	// A failed replay asked for again. It is claimed first (its next retry
+	// set), so it is not picked twice; an answer removes it (the processor),
+	// a failure counts in the row.
+	Outcome retryReplay(TaskState& t, std::string& what, std::string& why)
+	{
+		const std::vector<db::Row> due = fc.query("SELECT type, id FROM failed_replays WHERE next_retry_at <= "
+			"UTC_TIMESTAMP() ORDER BY next_retry_at, type, id LIMIT 1");
+		if (due.empty()) {
+			retryDue = false;
+			return Outcome::Idle;
+		}
+		const int type = std::atoi(due[0][0]->c_str());
+		const uint64_t id = std::stoull(*due[0][1]);
+		const std::string where = " WHERE type = " + std::to_string(type) + " AND id = " + std::to_string(id);
+		if (nextUnarchived(type, id) != id) {
+			// Archived since (seeded, say): nothing to ask for.
+			fc.exec("DELETE FROM failed_replays" + where);
+			APIPP_LOG_INFO("get_replay %s %llu: archived since; out of failed_replays", kTypeNames[type],
+				static_cast<unsigned long long>(id));
+			return Outcome::Idle;
+		}
+		fc.exec("UPDATE failed_replays SET next_retry_at = " + nextRetrySql() + where);
+		t.retrying = true;
+		t.item = id;
+		t.type = type;
+		what = std::string("get_replay ") + kTypeNames[type] + " " + std::to_string(id) + " (a retry)";
+		count([](Counters& c) { c.retries++; });
+		Result r;
+		if (!askReplay(type, id, r, why)) {
+			fc.exec("UPDATE failed_replays SET failures = failures + 1, last_failed_at = UTC_TIMESTAMP(), last_error = " +
+				fc.quote(why.substr(0, 255)) + where);
+			return Outcome::Failed;
+		}
+		r.what = what;
+		r.retry = true; // no cursor: the sweep is elsewhere
+		push(std::move(r));
+		return Outcome::Done;
+	}
+
 	Outcome fetchReplay(TaskState& t, std::string& what, std::string& why)
 	{
+		t.retrying = false;
+		// Failed replays whose retry is due go first.
+		if (retryDue) {
+			const Outcome o = retryReplay(t, what, why);
+			if (o != Outcome::Idle) {
+				return o;
+			}
+			t.retrying = false;
+		}
 		// The types take turns, among those with ids left to ask for.
 		int type = -1;
 		for (int k = 0; k < 3; k++) {
@@ -716,31 +854,11 @@ struct Pipeline::Impl {
 		t.item = id;
 		t.type = type;
 		what = std::string("get_replay ") + kTypeNames[type] + " " + std::to_string(id);
-		count([](Counters& c) {
-			c.requests++;
-			c.replaysAsked++;
-		});
-		const gameside::Answer a = gameside::getReplay(static_cast<unsigned int>(id), type, waitMs);
-		if (!transportOk(a, why)) {
-			return Outcome::Failed;
-		}
 		Result r;
-		r.kind = Kind::Replay;
-		r.what = what;
-		r.type = type;
-		r.replayId = static_cast<uint32_t>(id);
-		if (a.body.empty()) {
-			r.found = false; // the server has no replay by that id
-		} else if (a.replay.matched && !a.replay.data.empty() && a.replay.replayId == id && a.replay.levelId >= 0 &&
-			a.replay.playerId >= 0) {
-			r.found = true;
-			r.levelId = static_cast<uint32_t>(a.replay.levelId);
-			r.playerId = static_cast<uint32_t>(a.replay.playerId);
-			r.data = a.replay.data;
-		} else {
-			why = "not the replay asked for (" + std::to_string(a.body.size()) + " bytes)";
+		if (!askReplay(type, id, r, why)) {
 			return Outcome::Failed;
 		}
+		r.what = what;
 		replayNext[type] = id + 1;
 		r.cursorKey = replayKey(type);
 		r.cursorValue = std::to_string(id + 1);
@@ -851,6 +969,17 @@ struct Pipeline::Impl {
 		}
 	}
 
+	// A failed replay's retry answered: out of failed_replays.
+	void resolveFailed(const Result& r)
+	{
+		if (pc.exec("DELETE FROM failed_replays WHERE type = " + std::to_string(r.type) + " AND id = " +
+				std::to_string(r.replayId)) > 0) {
+			count([](Counters& c) { c.resolved++; });
+			APIPP_LOG_INFO("%s: answered (%s); out of failed_replays", r.what.c_str(),
+				r.found ? "the replay" : "none by that id");
+		}
+	}
+
 	void storeReplay(const Result& r, std::set<std::pair<Board, uint32_t>>& simulate)
 	{
 		if (!r.found) {
@@ -949,6 +1078,9 @@ struct Pipeline::Impl {
 					break;
 				case Kind::Replay:
 					storeReplay(r, simulate);
+					if (r.retry) {
+						resolveFailed(r); // (after the replay is stored)
+					}
 					break;
 				case Kind::Cursor:
 					break;
@@ -1085,6 +1217,10 @@ struct Pipeline::Impl {
 			" runs simulated (" + thousands(c.scored) + " won), " + thousands(c.unfolded) + " level runs unfolded";
 		if (c.notStored > 0) {
 			out += "; " + thousands(c.notStored) + " answers not stored (see the errors)";
+		}
+		if (c.replaysFailed + c.retries > 0) {
+			out += "; " + thousands(c.replaysFailed) + " replays failed every try (noted), " + thousands(c.retries) +
+				" retried (" + thousands(c.resolved) + " answered)";
 		}
 		out += "; replays next:";
 		for (int type = 0; type < 3; type++) {

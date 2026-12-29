@@ -71,3 +71,4 @@ first_id = 20000             # ids below are official levels
 campaign_interval = 20       # get_scores of the campaign's boards, round and round
 userlevel_interval = 10      # get_scores of the userlevels, round and round
 replay_interval = 5          # get_replay, up to the highest replay id known
+replay_retry_interval = 86400  # a replay that failed every try is asked for again after this (-1 never)

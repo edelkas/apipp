@@ -88,7 +88,12 @@ fetcher pauses for `[server] retry_delay` seconds, doubling for each
 failure in a row, up to 5 minutes. The failed item is tried again on the
 task's next turn. An item that fails more than `[server] retries` times
 while other requests succeed is passed over (logged); during an outage
-nothing is passed over.
+nothing is passed over. A passed-over replay id is also noted in
+`failed_replays` (docs/database.md), since the sweep never comes back to
+it: the replay task asks for it again once `[scores]
+replay_retry_interval` has passed (a day by default; -1 never), before the
+sweep's next id. An answer removes the note; a failed retry is not passed
+over again, it just waits another interval.
 
 The fetcher's answers go to a queue (up to 1,000; the fetcher waits when
 it is full). The **processor** thread takes them in batches of up to 200:
@@ -163,6 +168,24 @@ appear in the log.
   the queue was empty. Afterwards, over the whole database: no run with a
   replay unsimulated, every board count right, one non-obsolete run per
   player and board.
-- **Linux**: the unit tests, and `--daemon` reporting a start that failed
-  (the database unreachable). The pipeline itself was not run there: WSL
-  cannot reach the Windows MySQL of the test database.
+- **Linux** (2026-12-29; WSL's MySQL 8.0.46, a database made from scratch:
+  `init`, `seed levels`, the two fixtures, then `start` with every replay
+  cursor at 0):
+  - the prompt (help, an unknown command, quit); the replay sweep from id
+    0 (all missing below the online ids, as expected); while requests
+    waited, the seeded runs were simulated (4,297 in 1.4 min, 4,274 the
+    server's score);
+  - `--daemon`: the process reported its id, was re-parented and is not a
+    session leader; a second start, background or not, was refused (the
+    lock); SIGTERM stopped it in 2 s, nothing left running;
+  - SIGINT and SIGTERM to a foreground `start` whose standard input stays
+    open (a supervisor's pipe): it exits in under 2 s. Before 0.5.1 it
+    hung at exit (a reader blocked in `std::getline` held stdin's lock;
+    the prompt now reads with `poll`/`read`, `ReadFile` on Windows).
+- **Failed replays** (0.5.1, Windows): planted notes due now were asked for
+  again before the sweep (a replay that exists: archived and simulated; an
+  id never used: answered empty; one archived meanwhile: dropped without a
+  request), all three removed; notes not yet due stayed. The pass-over
+  statement's duplicate-key path was run by hand (counts add up). A real
+  failure that exhausts the retries was not provoked live (the server did
+  not fail); the pass-over rule itself is unit-tested.

@@ -6,8 +6,9 @@ database (utf8mb4) and the tables below. The schema's version is kept in
 `metadata` (`schema_version`). `apipp upgrade` takes an older database to
 this build's version, one step at a time (version 1 to 2 adds the scores
 and replays tables; 2 to 3 lets an alias's `replaced_at` be NULL; 3 to 4
-adds `orphan_replays`). The other commands refuse a database at another
-version. `init` creates missing tables only at the current version.
+adds `orphan_replays`; 4 to 5 adds `failed_replays`). The other commands
+refuse a database at another version. `init` creates missing tables only
+at the current version.
 
 Conventions:
 
@@ -21,8 +22,9 @@ Conventions:
 - `scores` columns are denormalized: the count of non-obsolete scores of
   players not blacklisted, kept up to date ([scores.md](scores.md)).
 
-Schema version 4. Version 3 had no `orphan_replays`; version 2 had
-`aliases.replaced_at` NOT NULL; version 1 had no scores and replays tables.
+Schema version 5. Version 4 had no `failed_replays`; version 3 had no
+`orphan_replays`; version 2 had `aliases.replaced_at` NOT NULL; version 1
+had no scores and replays tables.
 
 ## metadata
 
@@ -220,3 +222,27 @@ stores the run and replay and simulates them.
 | `timestamp` | DATETIME | when it was archived |
 
 The replay sweep counts these as archived (it does not ask for them again).
+
+## failed_replays
+
+Replays whose `get_replay` failed every try while other requests succeeded
+(schema 5). The replay sweep only goes up, so without a note these ids
+would never be asked for again. `start` asks for them again once
+`[scores] replay_retry_interval` has passed (a day by default), before the
+sweep's next id; an answer, the replay or none by that id, removes the
+row, and a retry that fails pushes the next one back by the interval. A
+row whose replay was archived since (`seed scores`) is removed without a
+request.
+
+| Column | Type | |
+|---|---|---|
+| `type` | TINYINT UNSIGNED | the server's replay type: 0 level (or userlevel), 1 episode, 2 story |
+| `id` | INT UNSIGNED | the replay id; primary key (`type`, `id`) |
+| `failures` | INT UNSIGNED | requests that failed, over every attempt |
+| `first_failed_at` | DATETIME | when it was first noted |
+| `last_failed_at` | DATETIME | the latest failure |
+| `next_retry_at` | DATETIME NULL | when to ask again; NULL: not automatically (`replay_retry_interval = -1`); indexed |
+| `last_error` | VARCHAR(255) | why the latest request failed |
+
+To retry them all now: `UPDATE failed_replays SET next_retry_at = UTC_TIMESTAMP()`
+(a running `start` notices within a minute).

@@ -491,6 +491,9 @@ void testConfig()
 	std::string error;
 	CHECK(load("", config, error) && config.scores.campaignInterval == 20 && config.scores.userlevelInterval == 10 &&
 		config.scores.replayInterval == 5 && config.userlevels.newestInterval == 300);
+	CHECK(config.scores.replayRetryInterval == 86400);
+	app::Config c5;
+	CHECK(load("[scores]\nreplay_retry_interval = -1\n", c5, error) && c5.scores.replayRetryInterval == -1);
 	app::Config c2;
 	CHECK(load("[scores]\ncampaign_interval = 0\nreplay_interval = -1\n[userlevels]\nsweep_interval = 0\n", c2, error) &&
 		c2.scores.campaignInterval == 0 && c2.scores.replayInterval == -1 && c2.userlevels.sweepInterval == 0);

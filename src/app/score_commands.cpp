@@ -583,6 +583,18 @@ int printScoresStatus(const Config& config)
 			}
 			std::printf("Orphan replays (their board is not in the database): %s\n", text.c_str());
 		}
+		const std::vector<db::Row> failed = c.query("SELECT type, COUNT(*), SUM(next_retry_at <= UTC_TIMESTAMP()), "
+			"MIN(next_retry_at) FROM failed_replays GROUP BY type ORDER BY type");
+		if (!failed.empty()) {
+			std::string text;
+			for (const db::Row& row : failed) {
+				const int type = std::atoi(row[0]->c_str());
+				text += std::string(text.empty() ? "" : ", ") + *row[1] + " " +
+					(type == 0 ? "level" : type == 1 ? "episode" : "story") + " (" + (row[2] ? *row[2] : "0") + " due" +
+					(row[3] ? ", the first at " + *row[3] : std::string(", none to retry")) + ")";
+			}
+			std::printf("Failed replays (every try failed; retried by start): %s\n", text.c_str());
+		}
 		return 0;
 	} catch (const db::Error& e) {
 		APIPP_LOG_ERROR("scores status: %s", e.what());
