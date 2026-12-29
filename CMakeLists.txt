@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(apipp VERSION 0.7.0 LANGUAGES CXX)
+project(apipp VERSION 0.8.0 LANGUAGES CXX)
 
 # API++: a third-party API server for N++. One executable, `apipp`.
 #
@@ -167,6 +167,14 @@ add_custom_command(OUTPUT ${APIPP_WEB_STYLE_CPP}
         -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed.cmake
     DEPENDS ${APIPP_WEB_STYLE} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed.cmake
     COMMENT "Building the stylesheet in")
+# ... and its script (web/site.js).
+set(APIPP_WEB_SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/web/site.js)
+set(APIPP_WEB_SCRIPT_CPP ${CMAKE_CURRENT_BINARY_DIR}/web_script.cpp)
+add_custom_command(OUTPUT ${APIPP_WEB_SCRIPT_CPP}
+    COMMAND ${CMAKE_COMMAND} -DINPUT=${APIPP_WEB_SCRIPT} -DOUTPUT=${APIPP_WEB_SCRIPT_CPP} -DNAME=apipp_web_script
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed.cmake
+    DEPENDS ${APIPP_WEB_SCRIPT} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed.cmake
+    COMMENT "Building the script in")
 
 # The build's time, written at every build.
 set(APIPP_BUILD_TIME_CPP ${CMAKE_CURRENT_BINARY_DIR}/build_time.cpp)
@@ -212,9 +220,12 @@ add_library(apipp_core STATIC
     src/util/utf8.cpp
     src/web/data.cpp
     src/web/palettes.cpp
+    src/web/pool.cpp
+    src/web/search.cpp
     src/web/server.cpp
     src/web/site.cpp
     ${APIPP_WEB_STYLE_CPP}
+    ${APIPP_WEB_SCRIPT_CPP}
     ${APIPP_FIXTURE_CPP}
     ${APIPP_BUILD_TIME_CPP})
 add_dependencies(apipp_core apipp_build_time)

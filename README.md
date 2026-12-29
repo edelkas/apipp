@@ -31,8 +31,10 @@ official server's data. Work in progress. So far:
   and the server's quirks, checked against the code and the live server.
 - **Web pages** (`apipp start`, docs/web.md): plain HTML and CSS in the
   game's palette colours and font, laid out like pouet.net: the latest
-  highscores and userlevels, the archive's stats, links; the functions
-  (scores, rankings, levels, userlevels, players, search) come next.
+  highscores and userlevels, the archive's stats, links; a search of
+  levels, userlevels and players with filters, sorted and paged in the
+  browser. The functions (scores, rankings, levels, userlevels, players)
+  come next.
 
 Planned: the web functions, then a configurable HTTP API.
 

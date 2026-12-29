@@ -381,10 +381,12 @@ int startPipeline(const Config& config, bool background)
 	// The web pages: the port taken now, so that a busy one stops the start
 	// before the Steam logon.
 	std::unique_ptr<web::DatabaseSide> side;
+	std::unique_ptr<web::Pool> pool;
 	std::unique_ptr<web::WebServer> server;
 	if (config.web.enabled) {
 		side = std::make_unique<web::DatabaseSide>(config);
-		server = std::make_unique<web::WebServer>(config, *side);
+		pool = std::make_unique<web::Pool>(config, static_cast<size_t>(config.web.threads));
+		server = std::make_unique<web::WebServer>(config, *side, pool.get());
 		if (!server->bind(error)) {
 			return refuse("web: " + error);
 		}

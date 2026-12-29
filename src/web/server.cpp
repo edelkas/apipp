@@ -8,10 +8,14 @@
 #include <zlib.h>
 
 #include "app/log.h"
+#include "web/search.h"
 
 // web/style.css, built in (cmake/embed.cmake).
 extern const unsigned char apipp_web_style[];
 extern const unsigned long apipp_web_style_size;
+// web/site.js, built in.
+extern const unsigned char apipp_web_script[];
+extern const unsigned long apipp_web_script_size;
 
 namespace web {
 
@@ -20,6 +24,7 @@ namespace {
 const char* const kFontFiles[4] = {"Sys.otf", "Sys-Bold.otf", "Sys-Italic.otf", "Sys-BoldItalic.otf"};
 const char* const kHtml = "text/html; charset=utf-8";
 const char* const kCss = "text/css; charset=utf-8";
+const char* const kScript = "text/javascript; charset=utf-8";
 // Files whose address carries their checksum (?v=...) never change at it.
 const char* const kForever = "public, max-age=31536000, immutable";
 
@@ -49,7 +54,8 @@ bool readFile(const std::string& path, std::string& out)
 
 } // namespace
 
-WebServer::WebServer(const app::Config& config, const SideSource& source) : config_(config), source_(source)
+WebServer::WebServer(const app::Config& config, const SideSource& source, Pool* pool)
+	: config_(config), source_(source), pool_(pool)
 {
 	loadFiles();
 }
@@ -61,6 +67,7 @@ SideData WebServer::side() const { return source_.side(); }
 void WebServer::loadFiles()
 {
 	style_.assign(reinterpret_cast<const char*>(apipp_web_style), apipp_web_style_size);
+	script_.assign(reinterpret_cast<const char*>(apipp_web_script), apipp_web_script_size);
 	Fonts fonts;
 	bool* present[4] = {&fonts.regular, &fonts.bold, &fonts.italic, &fonts.boldItalic};
 	const std::string& dir = config_.web.gameDir;
@@ -82,6 +89,7 @@ void WebServer::loadFiles()
 	site_.version = APIPP_VERSION;
 	site_.styleUrl = "/style.css?v=" + checksum(style_);
 	site_.themeUrl = "/theme.css?v=" + checksum(theme_);
+	site_.scriptUrl = "/site.js?v=" + checksum(script_);
 	site_.favicon = !favicon_.empty();
 	site_.links = config_.web.links;
 }
@@ -165,8 +173,51 @@ void WebServer::routes()
 			page(res, messagePage(site_, side(), 200, path.substr(1), path, "Not available yet: this function comes in a later version."));
 		});
 	}
-	s.Get("/search", [this, page](const httplib::Request&, httplib::Response& res) {
-		page(res, messagePage(site_, side(), 200, "search", "", "Not available yet: search comes in a later version."));
+	s.Get("/search", [this, page](const httplib::Request& req, httplib::Response& res) {
+		// The first value of each parameter.
+		std::map<std::string, std::string> params;
+		for (const auto& [k, v] : req.params) {
+			params.emplace(k, v);
+		}
+		SearchQuery query;
+		std::string error;
+		const bool valid = parseSearch(params, query, error);
+		const size_t max = static_cast<size_t>(config_.web.searchMax);
+		const int pageSize = config_.web.searchPage;
+		if (params.empty() || !valid) {
+			// The form alone (the bar's search link, or a bad request).
+			page(res, searchPage(site_, side(), query, error, nullptr, max, pageSize));
+			return;
+		}
+		if (pool_ == nullptr) {
+			page(res, searchPage(site_, side(), query, "The database is not available.", nullptr, max, pageSize));
+			return;
+		}
+		SearchResult result;
+		try {
+			result = pool_->run([&](db::Connection& c) { return runSearch(c, query, max); });
+		} catch (const db::Error& e) {
+			APIPP_LOG_WARNING("web: search: %s", e.what());
+			Page p = searchPage(site_, side(), query, "The search failed (the database: logged). Try again later.",
+				nullptr, max, pageSize);
+			p.status = 503;
+			page(res, p);
+			return;
+		}
+		page(res, searchPage(site_, side(), query, "", &result, max, pageSize));
+	});
+	// The pages of a level, a userlevel, a player: not there yet.
+	const std::pair<const char*, const char*> things[] = {{"level", "level"}, {"userlevel", "userlevel"}, {"player", "player"}};
+	for (const auto& [path, name] : things) {
+		const std::string what = name;
+		s.Get(std::string("/") + path + "/(\\d{1,10})", [this, page, what](const httplib::Request& req, httplib::Response& res) {
+			page(res, messagePage(site_, side(), 200, what + " " + req.matches[1].str(), "",
+				"Not available yet: the " + what + "'s page comes in a later version."));
+		});
+	}
+	s.Get("/site.js", [this](const httplib::Request&, httplib::Response& res) {
+		res.set_header("Cache-Control", kForever);
+		res.set_content(script_, kScript);
 	});
 
 	s.Get("/style.css", [this](const httplib::Request&, httplib::Response& res) {

@@ -327,6 +327,8 @@ bool loadConfig(const std::string& path, Config& config, std::string& error)
 	web.integer("latest_userlevels", config.web.latestUserlevels, 0, 100);
 	web.seconds("latest_refresh", config.web.latestRefresh, 1, 86400);
 	web.seconds("stats_refresh", config.web.statsRefresh, 1, 86400);
+	web.integer("search_max", config.web.searchMax, 1, 10000);
+	web.integer("search_page", config.web.searchPage, 10, 100);
 	web.string("palette", config.web.palette);
 	web.links("links", config.web.links);
 	Section colors(web.subtable("colors"), "web.colors", error);

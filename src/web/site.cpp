@@ -25,6 +25,15 @@ std::string utcTime(int64_t t)
 	return text;
 }
 
+Box makeBox(const std::string& title, const std::string& rows, int columns)
+{
+	Box b;
+	b.title = title;
+	b.rows = rows;
+	b.columns = columns;
+	return b;
+}
+
 std::string cell(const std::string& html, const char* cls = nullptr)
 {
 	return cls == nullptr ? "<td>" + html + "</td>" : std::string("<td class=\"") + cls + "\">" + html + "</td>";
@@ -43,7 +52,7 @@ std::string playerName(uint32_t id, const std::optional<std::string>& name)
 
 Box latestScoresBox(const SideData& data)
 {
-	Box b{"Latest highscores", "", 3};
+	Box b = makeBox("Latest highscores", "", 3);
 	if (!data.listsReady) {
 		b.rows = row(cell("reading...", "dim") + cell("") + cell(""));
 	} else if (data.scores.empty()) {
@@ -58,7 +67,7 @@ Box latestScoresBox(const SideData& data)
 
 Box latestUserlevelsBox(const SideData& data)
 {
-	Box b{"Latest userlevels", "", 2};
+	Box b = makeBox("Latest userlevels", "", 2);
 	if (!data.listsReady) {
 		b.rows = row(cell("reading...", "dim") + cell(""));
 	} else if (data.userlevels.empty()) {
@@ -72,18 +81,19 @@ Box latestUserlevelsBox(const SideData& data)
 
 Box searchBox()
 {
-	return Box{"Search",
+	return makeBox("Search",
 		row(cell("<form class=\"search\" action=\"/search\" method=\"get\">"
 				 "<input type=\"search\" name=\"q\" maxlength=\"64\" placeholder=\"a level or a player\" required>"
 				 "<select name=\"in\"><option value=\"levels\">levels</option>"
+				 "<option value=\"userlevels\">userlevels</option>"
 				 "<option value=\"players\">players</option></select>"
 				 "<button type=\"submit\">go</button></form>")),
-		1};
+		1);
 }
 
 Box statsBox(const Stats& s)
 {
-	Box b{"Stats", "", 2};
+	Box b = makeBox("Stats", "", 2);
 	if (!s.ready) {
 		b.rows = row(cell("counting...", "dim") + cell(""));
 		return b;
@@ -113,12 +123,17 @@ Box linksBox(const Site& site)
 	for (const app::Config::Web::Link& l : site.links) {
 		links += "<a href=\"" + escape(l.url) + "\">" + escape(l.name) + "</a> ";
 	}
-	return Box{"Links", row(cell(links, "bar")), 1};
+	return makeBox("Links", row(cell(links, "bar")), 1);
 }
 
 std::string renderBox(const Box& b)
 {
-	std::string html = "<table class=\"box\">\n<tr><th";
+	std::string open = "<table class=\"box" + (b.cls.empty() ? std::string() : " " + b.cls) + "\"" +
+		(b.id.empty() ? std::string() : " id=\"" + b.id + "\"") + ">\n";
+	if (b.own) {
+		return open + b.rows + "</table>\n";
+	}
+	std::string html = open + "<tr><th";
 	if (b.columns > 1) {
 		html += " colspan=\"" + std::to_string(b.columns) + "\"";
 	}
@@ -195,11 +210,11 @@ void addSideBoxes(Page& page, const Site& site, const SideData& data)
 Page homePage(const Site& site, const SideData& data)
 {
 	Page page;
-	page.middle.push_back(Box{"Welcome to API++",
+	page.middle.push_back(makeBox("Welcome to API++",
 		row(cell("An archive of N++'s leaderboards: every run the official server has, with its replay, "
 				 "checked by simulating it.")) +
 			row(cell("Pick a function from the bar above.")),
-		1});
+		1));
 	addSideBoxes(page, site, data);
 	return page;
 }
@@ -211,7 +226,7 @@ Page messagePage(const Site& site, const SideData& data, int status, const std::
 	page.status = status;
 	page.title = title;
 	page.current = current;
-	page.middle.push_back(Box{title, row(cell(escape(message))), 1});
+	page.middle.push_back(makeBox(title, row(cell(escape(message))), 1));
 	addSideBoxes(page, site, data);
 	return page;
 }
@@ -226,6 +241,9 @@ std::string renderPage(const Site& site, const Page& page)
 		"<link rel=\"stylesheet\" href=\"" + escape(site.themeUrl) + "\">\n";
 	if (site.favicon) {
 		html += "<link rel=\"icon\" href=\"/favicon.ico\">\n";
+	}
+	if (!site.scriptUrl.empty()) {
+		html += "<script src=\"" + escape(site.scriptUrl) + "\" defer></script>\n";
 	}
 	html += "</head>\n<body>\n<div id=\"logo\"><a href=\"/\">API++</a></div>\n<nav id=\"menu\">";
 	for (const Function& f : functions()) {
@@ -268,6 +286,178 @@ std::string themeCss(const app::Config::Web& web, const Fonts& fonts)
 	face(fonts.italic, "Sys-Italic.otf", "normal", "italic");
 	face(fonts.boldItalic, "Sys-BoldItalic.otf", "bold", "italic");
 	return css;
+}
+
+namespace {
+
+const char* const kModeTitles[3] = {"Solo", "Coop", "Race"};
+
+std::string option(const std::string& value, const std::string& label, bool selected)
+{
+	return "<option value=\"" + escape(value) + "\"" + (selected ? " selected" : "") + ">" + escape(label) + "</option>";
+}
+
+std::string modeSelect(const char* id, int mode, bool on)
+{
+	std::string html = std::string("<select form=\"search\" name=\"mode\" id=\"") + id + "\"" + (on ? "" : " disabled") +
+		">" + option("", "any", mode < 0);
+	for (int m = 0; m < 3; m++) {
+		html += option(modeName(m), modeName(m), m == mode);
+	}
+	return html + "</select>";
+}
+
+// The tabs of a mode (-1: every mode's), as [value, label] pairs.
+std::vector<std::pair<int, std::string>> tabOptions(int mode)
+{
+	std::vector<std::pair<int, std::string>> out;
+	for (int tab = 0; tab <= 6; tab++) {
+		const std::string label = tabLabel(mode, tab);
+		if (!label.empty()) {
+			out.push_back({tab, label});
+		}
+	}
+	return out;
+}
+
+// One filter row, shown for one kind of search (site.js hides the others'
+// and disables their fields, so that they are not sent).
+std::string filterRow(SearchKind kind, SearchKind shown, const char* label, const std::string& field)
+{
+	return std::string("<tr data-for=\"") + kindName(kind) + "\"" + (kind == shown ? "" : " hidden") +
+		"><td class=\"label\">" + label + "</td><td>" + field + "</td></tr>\n";
+}
+
+std::string disabledUnless(bool on) { return on ? "" : " disabled"; }
+
+Box searchFormBox(const SearchQuery& q)
+{
+	const bool levels = q.kind == SearchKind::Levels, userlevels = q.kind == SearchKind::Userlevels;
+	std::string rows;
+	rows += "<tr><td class=\"label\">name</td><td><input form=\"search\" type=\"search\" name=\"q\" maxlength=\"64\" value=\"" +
+		escape(q.text) + "\" placeholder=\"any part of it\"></td></tr>\n";
+	std::string kinds = "<select form=\"search\" name=\"in\" id=\"search-in\">";
+	for (SearchKind k : {SearchKind::Levels, SearchKind::Userlevels, SearchKind::Players}) {
+		kinds += option(kindName(k), kindName(k), k == q.kind);
+	}
+	rows += "<tr><td class=\"label\">in</td><td>" + kinds + "</select></td></tr>\n";
+
+	// Levels: mode and tab (the tab list follows the mode: data-tabs).
+	std::string table = "{";
+	for (int m = -1; m < 3; m++) {
+		table += std::string(m < 0 ? "" : ",") + "\"" + (m < 0 ? "any" : modeName(m)) + "\":[";
+		bool first = true;
+		for (const auto& [tab, label] : tabOptions(m)) {
+			table += std::string(first ? "" : ",") + "[\"" + std::to_string(tab) + "\",\"" + label + "\"]";
+			first = false;
+		}
+		table += "]";
+	}
+	table += "}";
+	std::string tabs = "<select form=\"search\" name=\"tab\" id=\"search-tab\" data-tabs=\"" + escape(table) + "\"" +
+		disabledUnless(levels) + ">" + option("", "any", q.tab < 0);
+	for (const auto& [tab, label] : tabOptions(levels ? q.mode : -1)) {
+		tabs += option(std::to_string(tab), label, levels && tab == q.tab);
+	}
+	tabs += "</select>";
+	rows += filterRow(SearchKind::Levels, q.kind, "mode", modeSelect("search-level-mode", levels ? q.mode : -1, levels));
+	rows += filterRow(SearchKind::Levels, q.kind, "tab", tabs);
+
+	// Userlevels: mode, author, dates.
+	rows += filterRow(SearchKind::Userlevels, q.kind, "mode", modeSelect("search-userlevel-mode", userlevels ? q.mode : -1, userlevels));
+	rows += filterRow(SearchKind::Userlevels, q.kind, "author",
+		"<input form=\"search\" type=\"number\" name=\"author\" min=\"0\" placeholder=\"player id\" value=\"" +
+			(userlevels && q.author >= 0 ? std::to_string(q.author) : std::string()) + "\"" + disabledUnless(userlevels) + ">");
+	rows += filterRow(SearchKind::Userlevels, q.kind, "published",
+		"<input form=\"search\" type=\"date\" name=\"from\" min=\"2000-01-01\" max=\"2099-12-31\" value=\"" +
+			escape(userlevels ? q.from : "") + "\"" + disabledUnless(userlevels) +
+			"> to <input form=\"search\" type=\"date\" name=\"to\" min=\"2000-01-01\" max=\"2099-12-31\" value=\"" +
+			escape(userlevels ? q.to : "") + "\"" + disabledUnless(userlevels) + ">");
+	rows += "<tr><td></td><td><form id=\"search\" action=\"/search\" method=\"get\"></form>"
+		"<button form=\"search\" type=\"submit\">search</button></td></tr>\n";
+	Box b = makeBox("Search", rows, 2);
+	b.cls = "form";
+	return b;
+}
+
+std::string head(const char* name, bool numeric)
+{
+	return std::string("<th") + (numeric ? " data-sort=\"num\"" : "") + ">" + name + "</th>";
+}
+
+std::string numberCell(uint64_t n) { return "<td class=\"n\" data-v=\"" + std::to_string(n) + "\">" + std::to_string(n) + "</td>"; }
+
+Box resultsBox(const SearchQuery& q, const SearchResult& r, size_t max, int pageSize)
+{
+	int columns = 0;
+	std::string heads, body;
+	if (q.kind == SearchKind::Levels) {
+		columns = 5;
+		heads = head("ID", true) + head("mode", true) + head("tab", true) + head("code", false) + head("name", false);
+		for (const LevelHit& h : r.levels) {
+			const std::string prefix = h.code.substr(0, h.code.find('-'));
+			body += "<tr>" + numberCell(h.id) + "<td data-v=\"" + std::to_string(h.mode) + "\">" +
+				(h.mode >= 0 && h.mode < 3 ? kModeTitles[h.mode] : "?") + "</td><td data-v=\"" +
+				std::to_string(h.mode * 10 + h.tab) + "\">" + escape(prefix) + "</td><td class=\"nowrap\">" +
+				escape(h.code) + "</td><td><a href=\"/level/" + std::to_string(h.id) + "\">" + escape(h.name) +
+				"</a></td></tr>\n";
+		}
+	} else if (q.kind == SearchKind::Userlevels) {
+		columns = 5;
+		heads = head("ID", true) + head("mode", true) + head("name", false) + head("author", false) + head("date", false);
+		for (const UserlevelHit& h : r.userlevels) {
+			const std::string author = h.author && !h.author->empty() ? escape(*h.author)
+				: "player " + std::to_string(h.authorId);
+			body += "<tr>" + numberCell(h.id) + "<td data-v=\"" + std::to_string(h.mode) + "\">" +
+				(h.mode >= 0 && h.mode < 3 ? kModeTitles[h.mode] : "?") + "</td><td><a href=\"/userlevel/" +
+				std::to_string(h.id) + "\">" + escape(h.name) + "</a></td><td><a href=\"/player/" +
+				std::to_string(h.authorId) + "\">" + author + "</a></td><td class=\"nowrap\">" + escape(h.date) +
+				"</td></tr>\n";
+		}
+	} else {
+		columns = 2;
+		heads = head("ID", true) + head("name", false);
+		for (const PlayerHit& h : r.players) {
+			body += "<tr>" + numberCell(h.id) + "<td><a href=\"/player/" + std::to_string(h.id) + "\">" +
+				escape(h.name) + "</a></td></tr>\n";
+		}
+	}
+	const std::string what = kindName(q.kind);
+	std::string title;
+	if (r.total == 0) {
+		title = std::string("No ") + what + " match.";
+	} else if (r.total > r.shown()) {
+		title = app::thousandsOf(r.total) + " " + what + " match: the first " + app::thousandsOf(max) +
+			" (by id) are here. Refine the search for the rest.";
+	} else {
+		title = app::thousandsOf(r.total) + " " + (r.total == 1 ? what.substr(0, what.size() - 1) : what);
+	}
+	const std::string span = std::to_string(columns);
+	Box b;
+	b.own = true;
+	b.id = "results";
+	b.cls = "results";
+	b.rows = "<thead>\n<tr><th colspan=\"" + span + "\">" + escape(title) + "</th></tr>\n<tr class=\"columns\" data-page=\"" +
+		std::to_string(pageSize) + "\">" + heads + "</tr>\n</thead>\n<tbody>\n" + body + "</tbody>\n";
+	return b;
+}
+
+} // namespace
+
+Page searchPage(const Site& site, const SideData& data, const SearchQuery& query, const std::string& error,
+	const SearchResult* result, size_t max, int pageSize)
+{
+	Page page;
+	page.title = "search";
+	page.middle.push_back(searchFormBox(query));
+	if (!error.empty()) {
+		page.status = 400;
+		page.middle.push_back(makeBox("Search", row(cell(escape(error))), 1));
+	} else if (result != nullptr) {
+		page.middle.push_back(resultsBox(query, *result, max, pageSize));
+	}
+	addSideBoxes(page, site, data);
+	return page;
 }
 
 } // namespace web

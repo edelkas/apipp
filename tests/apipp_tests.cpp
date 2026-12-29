@@ -35,6 +35,7 @@
 #include "util/process.h"
 #include "util/utf8.h"
 #include "web/palettes.h"
+#include "web/search.h"
 #include "web/server.h"
 #include "web/site.h"
 
@@ -604,7 +605,7 @@ void testWeb()
 	u.authorId = 7;
 	fake.data.userlevels.push_back(u);
 	config.web.address = "127.0.0.1";
-	web::WebServer server(config, fake);
+	web::WebServer server(config, fake, nullptr);
 	std::string error;
 	CHECK(server.bind(error, true) && server.port() > 0);
 	server.start();
@@ -638,7 +639,80 @@ void testWeb()
 	CHECK(font && font->status == 404);
 	auto post = client.Post("/", "x", "text/plain");
 	CHECK(post && post->status >= 400);
+	auto script = client.Get("/site.js");
+	CHECK(script && script->status == 200 && script->body.find("setUpResults") != std::string::npos &&
+		script->get_header_value("Content-Type").find("text/javascript") == 0);
+	CHECK(home && home->body.find("<script src=\"/site.js?v=") != std::string::npos);
+	auto form = client.Get("/search");
+	CHECK(form && form->status == 200 && form->body.find("id=\"search-in\"") != std::string::npos &&
+		form->body.find("id=\"results\"") == std::string::npos);
+	auto noDatabase = client.Get("/search?q=x&in=players");
+	CHECK(noDatabase && noDatabase->status == 400 && noDatabase->body.find("not available") != std::string::npos);
+	auto badDate = client.Get("/search?in=userlevels&from=2020-02-30");
+	CHECK(badDate && badDate->status == 400 && badDate->body.find("YYYY-MM-DD") != std::string::npos);
+	auto level = client.Get("/level/12");
+	CHECK(level && level->status == 200 && level->body.find("level 12") != std::string::npos);
+	auto player = client.Get("/player/x");
+	CHECK(player && player->status == 404);
 	server.stop();
+}
+
+// The search: its parameters, patterns, and pages (no database).
+void testSearch()
+{
+	auto parse = [](std::map<std::string, std::string> params, web::SearchQuery& q, std::string& error) {
+		q = web::SearchQuery();
+		return web::parseSearch(params, q, error);
+	};
+	web::SearchQuery q;
+	std::string error;
+	CHECK(parse({{"q", "  test  "}, {"in", "userlevels"}, {"author", "54303"}, {"from", "2020-01-01"},
+		{"to", "2022-12-31"}, {"mode", "coop"}}, q, error));
+	CHECK(q.kind == web::SearchKind::Userlevels && q.text == "test" && q.author == 54303 && q.mode == 1 &&
+		q.from == "2020-01-01" && q.to == "2022-12-31");
+	CHECK(parse({{"q", "a"}}, q, error) && q.kind == web::SearchKind::Levels && q.mode < 0 && q.tab < 0);
+	CHECK(parse({{"mode", "solo"}, {"tab", "6"}}, q, error) && q.mode == 0 && q.tab == 6);
+	CHECK(parse({{"tab", "3"}}, q, error) && q.tab == 3);           // ? (solo only), any mode
+	CHECK(!parse({{"mode", "coop"}, {"tab", "3"}}, q, error));      // no ? in coop
+	CHECK(!parse({{"tab", "7"}}, q, error) && !parse({{"tab", "-1"}}, q, error));
+	CHECK(!parse({{"in", "maps"}}, q, error) && !parse({{"mode", "duel"}}, q, error));
+	CHECK(!parse({{"in", "userlevels"}, {"author", "x1"}}, q, error));
+	CHECK(!parse({{"in", "userlevels"}, {"author", "4294967295"}}, q, error));
+	CHECK(!parse({{"in", "userlevels"}, {"from", "2021-02-29"}}, q, error));   // not a leap year
+	CHECK(parse({{"in", "userlevels"}, {"from", "2024-02-29"}}, q, error));
+	CHECK(!parse({{"in", "userlevels"}, {"from", "2022-01-01"}, {"to", "2021-12-31"}}, q, error));
+	CHECK(!parse({{"q", std::string(65, 'x')}}, q, error) && parse({{"q", std::string(64, 'x')}}, q, error));
+	CHECK(parse({{"in", "players"}, {"mode", "duel"}}, q, error)); // players: no filters read
+	CHECK(web::likePattern("50%_a\\b") == "%50\\%\\_a\\\\b%" && web::likePattern("") == "%%");
+	CHECK(web::tabLabel(-1, 0) == "SI / CI / RI" && web::tabLabel(0, 6) == "?! / !?" && web::tabLabel(1, 6) == "CT" &&
+		web::tabLabel(-1, 6) == "?! / !? / CT / RT" && web::tabLabel(2, 3).empty());
+
+	web::Site site;
+	web::SideData side;
+	parse({{"in", "userlevels"}, {"q", "<x>"}, {"mode", "race"}}, q, error);
+	web::SearchResult r;
+	web::UserlevelHit h;
+	h.id = 30001;
+	h.mode = 2;
+	h.name = "a<b";
+	h.authorId = 9;
+	h.date = "2021-05-06";
+	r.userlevels.push_back(h);
+	r.total = 1500; // more than shown
+	const std::string html = web::renderPage(site, web::searchPage(site, side, q, "", &r, 1, 20));
+	CHECK(html.find("value=\"&lt;x&gt;\"") != std::string::npos);
+	CHECK(html.find("<a href=\"/userlevel/30001\">a&lt;b</a>") != std::string::npos);
+	CHECK(html.find("<a href=\"/player/9\">player 9</a>") != std::string::npos && html.find(">Race<") != std::string::npos);
+	CHECK(html.find("1,500 userlevels match: the first 1 (by id)") != std::string::npos);
+	CHECK(html.find("data-page=\"20\"") != std::string::npos && html.find("data-sort=\"num\">ID") != std::string::npos);
+	// The userlevels' filters shown and on; the levels' hidden and off.
+	CHECK(html.find("<tr data-for=\"userlevels\"><td class=\"label\">mode") != std::string::npos);
+	CHECK(html.find("<tr data-for=\"levels\" hidden>") != std::string::npos &&
+		html.find("name=\"tab\" id=\"search-tab\"") != std::string::npos);
+	CHECK(html.find("<option value=\"race\" selected>") != std::string::npos);
+	web::SearchResult none;
+	parse({{"in", "players"}, {"q", "zz"}}, q, error);
+	CHECK(web::renderPage(site, web::searchPage(site, side, q, "", &none, 1000, 20)).find("No players match.") != std::string::npos);
 }
 
 // The request counter: addresses taken apart, the brief descriptions, the
@@ -877,6 +951,7 @@ int main(int argc, char** argv)
 	testDump();
 	testNetworkReport();
 	testWeb();
+	testSearch();
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures == 0 ? 0 : 1;
 }

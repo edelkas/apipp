@@ -2,7 +2,7 @@
 
 // The web pages (docs/web.md): plain HTML, one stylesheet for the layout
 // (web/style.css, built in) and one for the theme (the palette's colours,
-// the game's font), no scripts. Rendering only: the figures come from
+// the game's font), one script (web/site.js). Rendering only: the figures come from
 // web/data.h, the requests from web/server.h.
 
 #include <cstdint>
@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "app/config.h"
+#include "web/search.h"
 
 namespace web {
 
@@ -51,6 +52,7 @@ struct Site {
 	std::string version;          // API++'s
 	std::string styleUrl;         // /style.css?v=...
 	std::string themeUrl;         // /theme.css?v=...
+	std::string scriptUrl;        // /site.js?v=...
 	bool favicon = false;
 	std::vector<app::Config::Web::Link> links;
 };
@@ -60,6 +62,10 @@ struct Box {
 	std::string title;
 	std::string rows;
 	int columns = 1;
+	// A box that writes its own title row (thead, tbody: `rows` is the
+	// whole inside of the table), with an id and classes of its own.
+	bool own = false;
+	std::string id, cls;
 };
 
 struct Page {
@@ -88,6 +94,10 @@ Page homePage(const Site& site, const SideData& data);
 // A page with a message in the middle (a function not there yet, an error).
 Page messagePage(const Site& site, const SideData& data, int status, const std::string& title,
 	const std::string& current, const std::string& message);
+// The search page: the search form with its filters, and the results
+// (none when `result` is null: the form alone, or `error`).
+Page searchPage(const Site& site, const SideData& data, const SearchQuery& query, const std::string& error,
+	const SearchResult* result, size_t max, int pageSize);
 std::string renderPage(const Site& site, const Page& page);
 
 // Which of the game's Sys fonts are served (/fonts/...).

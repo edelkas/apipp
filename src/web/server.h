@@ -11,6 +11,7 @@
 
 #include "app/config.h"
 #include "web/data.h"
+#include "web/pool.h"
 #include "web/site.h"
 
 namespace httplib {
@@ -21,7 +22,8 @@ namespace web {
 
 class WebServer {
 public:
-	WebServer(const app::Config& config, const SideSource& source);
+	// `pool` serves the searches (null: none, they say so).
+	WebServer(const app::Config& config, const SideSource& source, Pool* pool);
 	~WebServer();
 	WebServer(const WebServer&) = delete;
 	WebServer& operator=(const WebServer&) = delete;
@@ -44,11 +46,12 @@ private:
 
 	const app::Config config_;
 	const SideSource& source_;
+	Pool* pool_;
 	std::unique_ptr<httplib::Server> server_;
 	std::thread thread_;
 	int port_ = 0;
 	Site site_;
-	std::string style_, theme_;
+	std::string style_, theme_, script_;
 	std::string fonts_[4]; // Sys, Sys-Bold, Sys-Italic, Sys-BoldItalic (empty: not there)
 	std::string favicon_;
 };

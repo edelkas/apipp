@@ -132,6 +132,8 @@ The web pages `apipp start` serves ([web.md](web.md)).
 | `latest_userlevels` | `5` | rows of the latest userlevels |
 | `latest_refresh` | `10` | seconds between reads of those lists |
 | `stats_refresh` | `60` | seconds between recounts of the stats |
+| `search_max` | `1000` | search results sent at most (1 to 10000); the browser pages them |
+| `search_page` | `20` | search results per page at first (10 to 100) |
 | `links` | Discord | the links box: `[{ name = "Discord", url = "https://discord.gg/nplusplus" }, ...]` (https://, http:// or /) |
 
 ### [web.colors]

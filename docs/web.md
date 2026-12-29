@@ -1,7 +1,8 @@
 # The web pages
 
 `apipp start` also serves web pages over the database: plain HTML and CSS,
-no scripts, no frameworks, in the game's colours and font. The layout
+one small script (sorting and paging search results), no frameworks, in
+the game's colours and font. The layout
 follows the classic pouet.net: the logo (home), a bar with the functions,
 then three columns of boxes, the middle one for the function's output.
 
@@ -31,7 +32,9 @@ chain, and the key). There is no HTTP-to-HTTPS redirect.
 |---|---|
 | `/` | the home page: a welcome in the middle |
 | `/scores`, `/rankings`, `/levels`, `/userlevels`, `/players` | the bar's functions: not there yet (a message) |
-| `/search?q=...&in=levels\|players` | the search box's target: not there yet |
+| `/search` | the search ([below](#search)) |
+| `/level/N`, `/userlevel/N`, `/player/N` | their pages: not there yet (a message) |
+| `/style.css`, `/theme.css`, `/site.js`, `/fonts/...`, `/favicon.ico` | the files the pages use |
 | anything else | 404, in the layout |
 
 Every page has the side columns:
@@ -45,7 +48,7 @@ Every page has the side columns:
   0th to 19th (`[web] latest_top`, 0 for any rank). Unfolded level runs
   are not runs anyone submitted and are left out.
 - **Left: latest userlevels**: the highest ids, with the author.
-- **Right: search** (a stand-in), **stats**, **links**.
+- **Right: search**, **stats**, **links**.
 
 The stats:
 
@@ -62,6 +65,59 @@ are built from that copy, so a request never waits for MySQL (about 2 ms
 a page) and visitors add no queries. If the database stops answering, the
 pages keep the last figures, the log has one warning, and the thread tries
 again every 10 seconds.
+
+## Search
+
+`/search` (the side box, or the form there): levels, userlevels or
+players whose name contains the text. The match ignores case (and, by the
+columns' collation `utf8mb4_0900_ai_ci`, accents: `e` finds `é`); `%`
+and `_` are plain characters. An empty text matches every name. The page
+has two boxes in the middle: the search form with its filters, then the
+results.
+
+| Search | Filters (each optional; all combine) | Results' columns |
+|---|---|---|
+| `levels` | mode; tab (the list follows the mode) | ID, mode, tab, code, name |
+| `userlevels` | mode; author (a player id); published from, to (dates, both included, UTC) | ID, mode, name, author, date |
+| `players` | | ID, name |
+
+The parameters: `in` (`levels`, `userlevels`, `players`), `q` (at most 64
+bytes), `mode` (`solo`, `coop`, `race`), `tab` (the game's tab number),
+`author`, `from` and `to` (`YYYY-MM-DD`). Example: userlevels with "test"
+by player 54303 published in 2020-2022:
+`/search?in=userlevels&q=test&author=54303&from=2020-01-01&to=2022-12-31`.
+A bad parameter gives the form and why (HTTP 400).
+
+The tabs, per mode (`tab` values; the database's `levels.tab`):
+
+| tab | solo | coop | race |
+|---|---|---|---|
+| 0 | SI | CI | RI |
+| 1 | S | C | R |
+| 2 | SL | CL | RL |
+| 3 | ? | | |
+| 4 | SU | | |
+| 5 | ! | | |
+| 6 | ?! and !? | CT | RT |
+
+Results go at most `[web] search_max` (1000) at once, by id; when more
+match, the box says how many and asks to refine the search. Names link to
+the level's, userlevel's or player's page (`/level/N`, `/userlevel/N`,
+`/player/N`; not there yet), the author to theirs.
+
+In the browser (web/site.js, the only script): a click on a column's
+header sorts by it, again for the other way (equal ones stay by id); the
+pager has first, prev, next, last, a page to go to, and results per page
+(10 to 100, `[web] search_page` at first: 20). Nothing is asked of the
+server again. The form shows only the chosen kind's filters and leaves
+empty fields out of the address. Without the script the page still
+works: every filter shown, every result on one page.
+
+Times on the test database: 3-20 ms for levels and players, up to 100 ms
+for a userlevel text found in 1,594 names (no index helps a substring;
+125,000 userlevels are scanned). The connections for searches come from a
+pool (`[web] threads` kept at most); one the server lost is replaced and
+the search tried again once.
 
 ## Colours
 
@@ -102,7 +158,7 @@ them the pages use Verdana (or the browser's sans-serif) and no icon.
 
 GET and HEAD. Gzip when the browser asks (a home page: 3 kB, 1 kB packed).
 Headers: `X-Content-Type-Options: nosniff`, a `Content-Security-Policy`
-allowing only the site's own files, `Referrer-Policy`. Pages are
+allowing only the site's own files (no inline scripts or styles), `Referrer-Policy`. Pages are
 `no-cache`; fonts a week, the icon a day. `[web] threads` (8) requests at
 once; idle connections close after 5 s. DEBUG logs every request (method,
 path, status, size, the visitor's address).
@@ -117,6 +173,13 @@ path, status, size, the visitor's address).
   `--port`; `--no-server`.
 - Linux, `start --daemon --local --port 8090` on WSL's MySQL: the pages,
   then SIGTERM stops the pipeline and the pages in 2 s.
+- The search (0.8.0), live on the test database: each kind and filter,
+  the example above (127 userlevels), more than 1,000 matches, `%` taken
+  as itself, bad dates. In headless Chrome driven through its DevTools
+  (cdp): every pager control, results per page (kept at the first row
+  shown, capped at 100), sorting each column both ways (checked in order
+  over all 601 rows), the form's fields per kind, the tabs following the
+  mode, empty fields left out.
 - Unit tests: the palettes (the seven vasquez colours above), escaping,
   ordinals, the theme, `[web]` and its errors, and a server on a loopback
   port with figures of its own (escaping names, 404s, POST refused).

@@ -91,6 +91,8 @@ struct Config {
 		int latestUserlevels = 5;       // rows of the latest userlevels
 		double latestRefresh = 10;      // seconds between reads of those lists
 		double statsRefresh = 60;       // seconds between recounts of the stats
+		int searchMax = 1000;           // search results sent at most (the browser pages them)
+		int searchPage = 20;            // ... shown per page at first (10 to 100)
 		std::string palette = "vasquez";
 		// The pages' colours: a swatch and an index in it, as the game names
 		// its colours (src/web/palettes.h).

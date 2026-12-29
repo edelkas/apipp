@@ -146,6 +146,59 @@ button {
 	cursor: pointer;
 }
 
+/* The search form: labels, then the fields. */
+table.form td.label {
+	width: 1%;
+	white-space: nowrap;
+}
+
+table.form input[type=search] {
+	width: 100%;
+	max-width: 360px;
+	box-sizing: border-box;
+}
+
+table.form input[type=number] {
+	width: 9em;
+}
+
+/* Search results: the columns' headers sort (site.js). */
+table.results tr.columns th {
+	color: var(--solid-link);
+	font-weight: normal;
+	border-top: 1px solid var(--border);
+	cursor: pointer;
+	white-space: nowrap;
+	user-select: none;
+}
+
+table.results tr.columns th.asc::after {
+	content: " \25b2";
+}
+
+table.results tr.columns th.desc::after {
+	content: " \25bc";
+}
+
+td.pager {
+	text-align: center;
+	padding: 2px 4px;
+}
+
+td.pager a.off {
+	opacity: 0.4;
+	pointer-events: none;
+}
+
+td.pager input {
+	width: 4em;
+	margin: 0 2px;
+}
+
+td.pager button {
+	margin-right: 8px;
+}
+
 footer {
 	text-align: center;
 	font-size: 11px;
