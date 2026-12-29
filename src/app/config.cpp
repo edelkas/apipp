@@ -2,10 +2,13 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <optional>
 #include <set>
 #include <sstream>
 
 #include <toml++/toml.hpp>
+
+#include "web/palettes.h"
 
 namespace app {
 
@@ -140,6 +143,63 @@ public:
 		}
 	}
 
+	// A game colour: ["SWATCH", index] (checked against the palettes later).
+	void colour(const char* key, Config::Web::Colour& out)
+	{
+		known_.insert(key);
+		if (const toml::node* node = find(key)) {
+			const toml::array* a = node->as_array();
+			std::optional<std::string> swatch;
+			std::optional<long long> index;
+			if (a != nullptr && a->size() == 2) {
+				swatch = (*a)[0].value<std::string>();
+				index = (*a)[1].value<long long>();
+			}
+			if (swatch && index && *index >= 0 && *index < 1000) {
+				out.swatch = *swatch;
+				out.index = static_cast<int>(*index);
+			} else {
+				fail(key, "a swatch and an index, as [\"BACKGROUND\", 2]");
+			}
+		}
+	}
+	// An array of { name = "...", url = "..." }.
+	void links(const char* key, std::vector<Config::Web::Link>& out)
+	{
+		known_.insert(key);
+		if (const toml::node* node = find(key)) {
+			const toml::array* a = node->as_array();
+			if (a == nullptr) {
+				fail(key, "an array of { name = \"...\", url = \"...\" }");
+				return;
+			}
+			out.clear();
+			for (const toml::node& item : *a) {
+				const toml::table* t = item.as_table();
+				std::optional<std::string> name, url;
+				if (t != nullptr && t->size() == 2) {
+					name = (*t)["name"].value<std::string>();
+					url = (*t)["url"].value<std::string>();
+				}
+				if (!name || !url || name->empty()) {
+					fail(key, "an array of { name = \"...\", url = \"...\" }");
+					return;
+				}
+				out.push_back({*name, *url});
+			}
+		}
+	}
+	// A sub-table read by its own Section.
+	const toml::table* subtable(const char* key)
+	{
+		known_.insert(key);
+		const toml::node* node = find(key);
+		if (node != nullptr && !node->is_table()) {
+			fail(key, "a table");
+		}
+		return node == nullptr ? nullptr : node->as_table();
+	}
+
 	// Unknown keys; call after reading every field.
 	void finish()
 	{
@@ -183,7 +243,7 @@ bool loadConfig(const std::string& path, Config& config, std::string& error)
 		return false;
 	}
 	error.clear();
-	static const char* const kSections[] = {"general", "database", "steam", "log", "server", "userlevels", "scores", "network"};
+	static const char* const kSections[] = {"general", "database", "steam", "log", "server", "userlevels", "scores", "network", "web"};
 	for (const auto& [k, v] : root) {
 		bool known = false;
 		for (const char* s : kSections) {
@@ -254,6 +314,33 @@ bool loadConfig(const std::string& path, Config& config, std::string& error)
 	network.boolean("color", config.network.color);
 	network.finish();
 
+	Section web(table("web"), "web", error);
+	web.boolean("enabled", config.web.enabled);
+	web.string("address", config.web.address);
+	web.integer("port", config.web.port, 0, 65535);
+	web.string("tls_cert", config.web.tlsCert);
+	web.string("tls_key", config.web.tlsKey);
+	web.integer("threads", config.web.threads, 1, 256);
+	web.string("game_dir", config.web.gameDir);
+	web.integer("latest_scores", config.web.latestScores, 0, 100);
+	web.integer("latest_top", config.web.latestTop, 0, 1000000);
+	web.integer("latest_userlevels", config.web.latestUserlevels, 0, 100);
+	web.seconds("latest_refresh", config.web.latestRefresh, 1, 86400);
+	web.seconds("stats_refresh", config.web.statsRefresh, 1, 86400);
+	web.string("palette", config.web.palette);
+	web.links("links", config.web.links);
+	Section colors(web.subtable("colors"), "web.colors", error);
+	web.finish();
+	Config::Web::Colours& c = config.web.colors;
+	colors.colour("background", c.background);
+	colors.colour("solid", c.solid);
+	colors.colour("border", c.border);
+	colors.colour("text", c.text);
+	colors.colour("link", c.link);
+	colors.colour("solid_text", c.solidText);
+	colors.colour("solid_link", c.solidLink);
+	colors.finish();
+
 	if (!error.empty()) {
 		error = path + ": " + error;
 		return false;
@@ -266,6 +353,35 @@ bool loadConfig(const std::string& path, Config& config, std::string& error)
 	}
 	if (!levelOk || !consoleOk) {
 		error = path + ": [log] level and console_level must be error, warning, info or debug (console_level also none)";
+		return false;
+	}
+	if (web::paletteIndex(config.web.palette) < 0) {
+		error = path + ": [web] palette: no palette \"" + config.web.palette + "\" (the game's palette names)";
+		return false;
+	}
+	const std::pair<const char*, const Config::Web::Colour*> colours[] = {{"background", &c.background},
+		{"solid", &c.solid}, {"border", &c.border}, {"text", &c.text}, {"link", &c.link},
+		{"solid_text", &c.solidText}, {"solid_link", &c.solidLink}};
+	for (const auto& [key, colour] : colours) {
+		const int size = web::swatchSize(colour->swatch);
+		if (size < 0) {
+			error = path + ": [web.colors] " + key + ": no swatch \"" + colour->swatch + "\"";
+			return false;
+		}
+		if (colour->index >= size) {
+			error = path + ": [web.colors] " + key + ": " + colour->swatch + " has colours 0 to " +
+				std::to_string(size - 1);
+			return false;
+		}
+	}
+	for (const Config::Web::Link& l : config.web.links) {
+		if (l.url.compare(0, 8, "https://") != 0 && l.url.compare(0, 7, "http://") != 0 && l.url.compare(0, 1, "/") != 0) {
+			error = path + ": [web] links: " + l.name + "'s url must start with https://, http:// or /";
+			return false;
+		}
+	}
+	if (config.web.tlsCert.empty() != config.web.tlsKey.empty()) {
+		error = path + ": [web] tls_cert and tls_key go together (HTTPS needs both)";
 		return false;
 	}
 	while (!config.server.endpoint.empty() && config.server.endpoint.front() == '/') {

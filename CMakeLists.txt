@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(apipp VERSION 0.6.0 LANGUAGES CXX)
+project(apipp VERSION 0.7.0 LANGUAGES CXX)
 
 # API++: a third-party API server for N++. One executable, `apipp`.
 #
@@ -53,6 +53,25 @@ if(NOT TARGET nlohmann_json::nlohmann_json)
         URL_HASH SHA512=6cc1e86261f8fac21cc17a33da3b6b3c3cd5c116755651642af3c9e99bb3538fd42c1bd50397a77c8fb6821bc62d90e6b91bcdde77a78f58f2416c62fc53b97d)
     set(JSON_BuildTests OFF CACHE INTERNAL "")
     FetchContent_MakeAvailable(nlohmann_json)
+endif()
+
+# cpp-httplib (header-only), the web server, with HTTPS (OpenSSL) and gzip
+# (zlib): vcpkg's, else fetched (v0.53.1, the archive and hash vcpkg's port
+# checks).
+find_package(httplib CONFIG QUIET)
+if(NOT TARGET httplib::httplib)
+    include(FetchContent)
+    FetchContent_Declare(httplib
+        URL https://github.com/yhirose/cpp-httplib/archive/v0.53.1.tar.gz
+        URL_HASH SHA512=821f47cdbb5597aaf96663150a1aadd9b6c04ede6d5407e459b5de66b32cda56eef3e8352334ec3e4f9b753ffa538ec1bd6950b7227b2836a9fa15ccff824e94)
+    set(HTTPLIB_REQUIRE_OPENSSL ON CACHE INTERNAL "")
+    set(HTTPLIB_REQUIRE_ZLIB ON CACHE INTERNAL "")
+    set(HTTPLIB_USE_BROTLI_IF_AVAILABLE OFF CACHE INTERNAL "")
+    set(HTTPLIB_USE_ZSTD_IF_AVAILABLE OFF CACHE INTERNAL "")
+    set(HTTPLIB_COMPILE OFF CACHE INTERNAL "")
+    set(HTTPLIB_TEST OFF CACHE INTERNAL "")
+    set(HTTPLIB_INSTALL OFF CACHE INTERNAL "")
+    FetchContent_MakeAvailable(httplib)
 endif()
 
 # The MySQL client library: vcpkg's libmysql, else the system's.
@@ -140,6 +159,15 @@ add_custom_command(OUTPUT ${APIPP_FIXTURE_CPP}
     DEPENDS ${APIPP_FIXTURE_DEPENDS} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed.cmake
     COMMENT "Building the levels fixture in")
 
+# The web pages' stylesheet (web/style.css), built in.
+set(APIPP_WEB_STYLE ${CMAKE_CURRENT_SOURCE_DIR}/web/style.css)
+set(APIPP_WEB_STYLE_CPP ${CMAKE_CURRENT_BINARY_DIR}/web_style.cpp)
+add_custom_command(OUTPUT ${APIPP_WEB_STYLE_CPP}
+    COMMAND ${CMAKE_COMMAND} -DINPUT=${APIPP_WEB_STYLE} -DOUTPUT=${APIPP_WEB_STYLE_CPP} -DNAME=apipp_web_style
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed.cmake
+    DEPENDS ${APIPP_WEB_STYLE} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed.cmake
+    COMMENT "Building the stylesheet in")
+
 # The build's time, written at every build.
 set(APIPP_BUILD_TIME_CPP ${CMAKE_CURRENT_BINARY_DIR}/build_time.cpp)
 add_custom_target(apipp_build_time
@@ -182,10 +210,16 @@ add_library(apipp_core STATIC
     src/util/progress.cpp
     src/util/terminal.cpp
     src/util/utf8.cpp
+    src/web/data.cpp
+    src/web/palettes.cpp
+    src/web/server.cpp
+    src/web/site.cpp
+    ${APIPP_WEB_STYLE_CPP}
     ${APIPP_FIXTURE_CPP}
     ${APIPP_BUILD_TIME_CPP})
 add_dependencies(apipp_core apipp_build_time)
-target_link_libraries(apipp_core PUBLIC steamclient npp ${APIPP_MYSQL} ${APIPP_TOML} nlohmann_json::nlohmann_json ZLIB::ZLIB OpenSSL::Crypto)
+target_link_libraries(apipp_core PUBLIC steamclient npp ${APIPP_MYSQL} ${APIPP_TOML} nlohmann_json::nlohmann_json ZLIB::ZLIB OpenSSL::Crypto
+    httplib::httplib)
 target_compile_options(apipp_core PRIVATE ${APIPP_WARNINGS})
 target_compile_definitions(apipp_core PUBLIC APIPP_VERSION="${PROJECT_VERSION}" APIPP_NPP_COMMIT="${APIPP_NPP_COMMIT}")
 
@@ -206,3 +240,5 @@ endif()
 
 # The game headers' layout asserts, as above.
 set_source_files_properties(src/levels/fixture_build.cpp PROPERTIES COMPILE_OPTIONS "${APIPP_GAME_WARNINGS}")
+# The game's baked palettes header (generated code).
+set_source_files_properties(src/web/palettes.cpp PROPERTIES COMPILE_OPTIONS "${APIPP_GAME_WARNINGS}")

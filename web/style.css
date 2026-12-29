@@ -1,0 +1,163 @@
+/* API++'s layout (built into apipp; docs/web.md). The colours and the font
+   faces come from /theme.css: var(--background) the page, var(--solid) the
+   bars and table headers, var(--border) the lines, var(--text) and
+   var(--link) on the background, var(--solid-text) and var(--solid-link)
+   on the solid colour. */
+
+html {
+	background: var(--background);
+	color: var(--text);
+}
+
+body {
+	margin: 0 auto;
+	padding: 4px 8px 8px;
+	max-width: 1280px;
+	font: 12px/1.3 Sys, Verdana, Geneva, sans-serif;
+}
+
+a {
+	color: var(--link);
+	text-decoration: none;
+}
+
+a:hover {
+	text-decoration: underline;
+}
+
+#logo {
+	text-align: center;
+	padding: 6px 0;
+}
+
+#logo a {
+	color: var(--text);
+	font-size: 44px;
+	font-weight: bold;
+	letter-spacing: 2px;
+}
+
+#logo a:hover {
+	text-decoration: none;
+}
+
+/* The top bar, and boxes' cells drawn like it (class bar). */
+#menu, td.bar {
+	background: var(--solid);
+	color: var(--solid-text);
+	border: 1px solid var(--border);
+}
+
+#menu {
+	text-align: center;
+	padding: 3px 4px;
+	margin-bottom: 6px;
+}
+
+#menu a, td.bar a {
+	color: var(--solid-link);
+	margin: 0 6px;
+}
+
+td.bar a {
+	margin: 0 6px 0 0;
+}
+
+#menu a.current {
+	text-decoration: underline;
+}
+
+#columns {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1fr);
+	gap: 6px;
+	align-items: start;
+}
+
+table.box {
+	width: 100%;
+	border-collapse: collapse;
+	border: 1px solid var(--border);
+	margin-bottom: 6px;
+}
+
+table.box th {
+	background: var(--solid);
+	color: var(--solid-text);
+	font-weight: bold;
+	text-align: left;
+	padding: 2px 4px;
+}
+
+table.box th a {
+	color: var(--solid-link);
+}
+
+table.box td {
+	padding: 1px 4px;
+	border-top: 1px solid var(--border);
+	overflow-wrap: anywhere;
+	vertical-align: top;
+}
+
+table.box:last-child {
+	margin-bottom: 0;
+}
+
+td.n {
+	text-align: right;
+	white-space: nowrap;
+}
+
+td.nowrap {
+	white-space: nowrap;
+}
+
+tr.sub td:first-child {
+	padding-left: 14px;
+}
+
+.dim {
+	opacity: 0.6;
+}
+
+form.search {
+	display: flex;
+	gap: 3px;
+	margin: 2px 0;
+}
+
+form.search input {
+	flex: 1;
+	min-width: 0;
+}
+
+input, select, button {
+	font: inherit;
+	color: var(--text);
+	background: var(--background);
+	border: 1px solid var(--border);
+	padding: 1px 3px;
+}
+
+button {
+	background: var(--solid);
+	color: var(--solid-text);
+	cursor: pointer;
+}
+
+footer {
+	text-align: center;
+	font-size: 11px;
+	margin-top: 2px;
+}
+
+/* Narrow screens: one column, the main one first. */
+@media (max-width: 800px) {
+	#columns {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	#middle {
+		order: -1;
+	}
+}

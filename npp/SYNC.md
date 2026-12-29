@@ -4,9 +4,9 @@ Copied unchanged from the N++ reconstruction (its src/, and the files
 listed from elsewhere in it) by its tools/modules/sync_apipp.py. Do not
 edit them here: change them there and sync again.
 
-Source commit: 5b4b35c
+Source commit: 86a543f
 
-123 files:
+126 files:
 
 - `NppVersion.h`
 - `game/AgeRestrict.cpp`
@@ -45,6 +45,8 @@ Source commit: 5b4b35c
 - `physics/entities/EntityEvilNinja.h`
 - `physics/external.h`
 - `rsblsb/AudioEngine.h`
+- `rsblsb/BakedPalettes.h`
+- `rsblsb/Colours.h`
 - `rsblsb/Compress.cpp`
 - `rsblsb/Compress.h`
 - `rsblsb/DVector2.h`
@@ -55,6 +57,7 @@ Source commit: 5b4b35c
 - `rsblsb/FmodEx.h`
 - `rsblsb/Font.h`
 - `rsblsb/GccSort.h`
+- `rsblsb/Graphics/Colour.h`
 - `rsblsb/HashIndex.h`
 - `rsblsb/HtmlRequest.cpp`
 - `rsblsb/HtmlRequest.h`

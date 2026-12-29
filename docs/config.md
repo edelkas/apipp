@@ -113,3 +113,30 @@ another (the other tasks still get their turns). `-1` turns the task off.
 
 The figures and the report are in [pipeline.md](pipeline.md). Every request
 to the server is in the log at `level = "debug"`.
+
+## [web]
+
+The web pages `apipp start` serves ([web.md](web.md)).
+
+| Key | Default | |
+|---|---|---|
+| `enabled` | `true` | `false`: no web server (as `start --no-server`) |
+| `address` | `"0.0.0.0"` | where to listen (every address; `start --local`: 127.0.0.1) |
+| `port` | `0` | 0: 80, or 443 with HTTPS (`start --port` wins) |
+| `tls_cert`, `tls_key` | `""` | PEM certificate (with its chain) and key: HTTPS when both are given |
+| `threads` | `8` | requests served at once (1 to 256) |
+| `game_dir` | `""` | N++'s `NPP` folder: the Sys fonts (`Fonts/`) and `npp.ico` are served from it |
+| `palette` | `"vasquez"` | one of the game's 123 palettes (its name; case does not matter) |
+| `latest_scores` | `5` | rows of the latest highscores (0 to 100) |
+| `latest_top` | `20` | ... only runs ranked 0th to 19th; 0: any rank |
+| `latest_userlevels` | `5` | rows of the latest userlevels |
+| `latest_refresh` | `10` | seconds between reads of those lists |
+| `stats_refresh` | `60` | seconds between recounts of the stats |
+| `links` | Discord | the links box: `[{ name = "Discord", url = "https://discord.gg/nplusplus" }, ...]` (https://, http:// or /) |
+
+### [web.colors]
+
+Each a game colour, `["SWATCH", index]` (the table in [web.md](web.md#colours)):
+`background` (`["BACKGROUND", 2]`), `solid` (`["BACKGROUND", 0]`), `border`
+(`["BACKGROUND", 1]`), `text` (`["NINJA", 0]`), `link` (`["NINJA", 1]`),
+`solid_text` (`["MENU", 28]`), `solid_link` (`["TIME_BAR", 0]`).

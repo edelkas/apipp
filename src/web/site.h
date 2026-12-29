@@ -1,0 +1,101 @@
+#pragma once
+
+// The web pages (docs/web.md): plain HTML, one stylesheet for the layout
+// (web/style.css, built in) and one for the theme (the palette's colours,
+// the game's font), no scripts. Rendering only: the figures come from
+// web/data.h, the requests from web/server.h.
+
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "app/config.h"
+
+namespace web {
+
+// The stats box. Totals by id: the highest id the database knows (players,
+// and per replay type, summed), whether archived or not.
+struct Stats {
+	bool ready = false;              // counted at least once
+	int64_t countedAt = 0;           // Unix time
+	uint64_t levels = 0, episodes = 0, stories = 0, userlevels = 0;
+	uint64_t playersTotal = 0, playersArchived = 0;
+	uint64_t scoresTotal = 0, scoresArchived = 0, scoresWithReplay = 0, scoresSimulated = 0;
+};
+
+struct LatestScore {
+	uint32_t playerId = 0;
+	std::optional<std::string> player; // NULL until a name is seen
+	std::string board;                 // SI-A-00-00, SI-A-00, SI-00
+	unsigned int rank = 0;             // from 0
+};
+
+struct LatestUserlevel {
+	uint32_t id = 0;
+	std::string name;
+	uint32_t authorId = 0;
+	std::optional<std::string> author;
+};
+
+// What the side columns show.
+struct SideData {
+	Stats stats;
+	bool listsReady = false;
+	std::vector<LatestScore> scores;
+	std::vector<LatestUserlevel> userlevels;
+};
+
+// The site's fixed parts.
+struct Site {
+	std::string version;          // API++'s
+	std::string styleUrl;         // /style.css?v=...
+	std::string themeUrl;         // /theme.css?v=...
+	bool favicon = false;
+	std::vector<app::Config::Web::Link> links;
+};
+
+// A box: a table with a title row; `rows` is its <tr> elements.
+struct Box {
+	std::string title;
+	std::string rows;
+	int columns = 1;
+};
+
+struct Page {
+	int status = 200;
+	std::string title;            // "" on the home page
+	std::string current;          // the top bar's function shown ("" none)
+	std::vector<Box> left, middle, right;
+};
+
+// The top bar's functions: path and name.
+struct Function {
+	const char* path;
+	const char* name;
+};
+const std::vector<Function>& functions();
+
+// Text for HTML (text and attribute values).
+std::string escape(const std::string& text);
+// 0th, 1st, 2nd, 3rd, 4th, 11th, 21st (N++'s ranks count from 0).
+std::string ordinal(uint64_t n);
+
+// The side columns (latest runs and userlevels; search, stats and links).
+void addSideBoxes(Page& page, const Site& site, const SideData& data);
+// The home page: a welcome in the middle.
+Page homePage(const Site& site, const SideData& data);
+// A page with a message in the middle (a function not there yet, an error).
+Page messagePage(const Site& site, const SideData& data, int status, const std::string& title,
+	const std::string& current, const std::string& message);
+std::string renderPage(const Site& site, const Page& page);
+
+// Which of the game's Sys fonts are served (/fonts/...).
+struct Fonts {
+	bool regular = false, bold = false, italic = false, boldItalic = false;
+};
+// The theme: the colours as CSS variables, and the fonts' faces. Assumes a
+// valid config (loadConfig checks the palette and the colours).
+std::string themeCss(const app::Config::Web& web, const Fonts& fonts);
+
+} // namespace web

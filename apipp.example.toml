@@ -77,3 +77,28 @@ replay_retry_interval = 86400  # a replay that failed every try is asked for aga
 rate_window = 300            # seconds the network report's rates are over
 report_refresh = 1           # seconds between the network report's redraws
 color = true                 # colors in the network report, where the terminal shows them
+
+[web]
+enabled = true               # false: no web pages (start --no-server)
+address = "0.0.0.0"          # every address; start --local: 127.0.0.1
+port = 0                     # 0: 80, or 443 with HTTPS; start --port wins
+tls_cert = ""                # PEM certificate and key: HTTPS when both are set
+tls_key = ""
+threads = 8                  # requests served at once
+game_dir = ""                # N++'s NPP folder: the Sys fonts and npp.ico (not shipped with apipp)
+palette = "vasquez"          # one of the game's palettes
+latest_scores = 5            # rows of the latest highscores
+latest_top = 20              # ... only runs ranked 0th to 19th (0: any)
+latest_userlevels = 5        # rows of the latest userlevels
+latest_refresh = 10          # seconds between reads of those lists
+stats_refresh = 60           # seconds between recounts of the stats
+links = [{ name = "Discord", url = "https://discord.gg/nplusplus" }]
+
+[web.colors]                 # the game's colours: [swatch, index]
+background = ["BACKGROUND", 2]   # the play area's background
+solid = ["BACKGROUND", 0]        # the tiles: bars, table headers
+border = ["BACKGROUND", 1]       # the tiles' outline
+text = ["NINJA", 0]              # text on the background
+link = ["NINJA", 1]              # links on the background
+solid_text = ["MENU", 28]        # text on the solid colour (the level's name in play)
+solid_link = ["TIME_BAR", 0]     # links on it (the time bar's time left)

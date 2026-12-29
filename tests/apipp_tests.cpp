@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include <httplib.h>
 #include <zlib.h>
 
 #ifdef _WIN32
@@ -33,6 +34,9 @@
 #include "util/files.h"
 #include "util/process.h"
 #include "util/utf8.h"
+#include "web/palettes.h"
+#include "web/server.h"
+#include "web/site.h"
 
 namespace {
 
@@ -513,7 +517,128 @@ void testConfig()
 	CHECK(!load("[network]\nrate_window = 5\n", c7, error)); // below 10 s
 	app::Config c8;
 	CHECK(!load("[network]\nreport_refresh = \"fast\"\n", c8, error));
+	// [web]
+	CHECK(config.web.enabled && config.web.address == "0.0.0.0" && config.web.effectivePort() == 80 &&
+		config.web.palette == "vasquez" && config.web.latestScores == 5 && config.web.latestUserlevels == 5 &&
+		config.web.latestTop == 20 && config.web.links.size() == 1 && config.web.links[0].name == "Discord");
+	CHECK(config.web.colors.solidText.swatch == "MENU" && config.web.colors.solidText.index == 28);
+	app::Config w1;
+	CHECK(load("[web]\nport = 8080\npalette = \"Classic\"\nlinks = [{ name = \"a\", url = \"https://a.example\" },"
+		" { name = \"b\", url = \"/b\" }]\n[web.colors]\nbackground = [\"MENU\", 41]\n", w1, error) &&
+		w1.web.effectivePort() == 8080 && w1.web.links.size() == 2 && w1.web.links[1].url == "/b" &&
+		w1.web.colors.background.swatch == "MENU" && w1.web.colors.background.index == 41 &&
+		w1.web.colors.text.swatch == "NINJA");
+	app::Config w2;
+	CHECK(load("[web]\ntls_cert = \"c.pem\"\ntls_key = \"k.pem\"\n", w2, error) && w2.web.effectivePort() == 443);
+	const char* const bad[] = {
+		"[web]\npalette = \"nope\"\n",
+		"[web.colors]\ntext = [\"NINJA\", 4]\n",          // NINJA has 0 to 3
+		"[web.colors]\ntext = [\"NINJAS\", 0]\n",
+		"[web.colors]\ntext = \"NINJA 0\"\n",
+		"[web.colors]\nlinks = [\"NINJA\", 0]\n",          // no such colour
+		"[web]\nlinks = [{ name = \"x\", url = \"javascript:alert(1)\" }]\n",
+		"[web]\ntls_cert = \"c.pem\"\n",
+		"[web]\nport = 70000\n",
+		"[web]\ncolors = 3\n",
+	};
+	for (const char* text : bad) {
+		app::Config w;
+		CHECK(!load(text, w, error));
+	}
 	std::filesystem::remove(file);
+}
+
+// The pages: palettes, escaping, the theme, and the server itself on a
+// loopback port, with figures of its own.
+void testWeb()
+{
+	CHECK(web::paletteCount() == 123 && web::paletteName(web::paletteIndex("vasquez")) == "vasquez");
+	CHECK(web::paletteIndex("VASQUEZ") == web::paletteIndex("vasquez") && web::paletteIndex("nope") < 0);
+	// The colours the user gave for vasquez.
+	const int v = web::paletteIndex("vasquez");
+	const std::pair<std::pair<const char*, int>, const char*> expected[] = {{{"BACKGROUND", 2}, "#8c9487"},
+		{{"BACKGROUND", 0}, "#4f564d"}, {{"BACKGROUND", 1}, "#4f564d"}, {{"NINJA", 0}, "#000000"},
+		{{"NINJA", 1}, "#eddc54"}, {{"MENU", 28}, "#ecffdf"}, {{"TIME_BAR", 0}, "#fecc04"}};
+	for (const auto& [ref, hex] : expected) {
+		web::Rgb rgb;
+		CHECK(web::paletteColour(v, ref.first, ref.second, rgb) && web::cssColour(rgb) == hex);
+	}
+	web::Rgb rgb;
+	CHECK(web::swatchSize("NINJA") == 4 && web::swatchSize("MENU") == 42 && web::swatchSize("X") < 0);
+	CHECK(!web::paletteColour(v, "NINJA", 4, rgb) && !web::paletteColour(v, "X", 0, rgb) &&
+		!web::paletteColour(123, "NINJA", 0, rgb) && !web::paletteColour(v, "NINJA", -1, rgb));
+	CHECK(web::swatchNames().size() == 35);
+
+	CHECK(web::escape("<a href=\"x\">&'</a>") == "&lt;a href=&quot;x&quot;&gt;&amp;&#39;&lt;/a&gt;");
+	const std::pair<uint64_t, const char*> ordinals[] = {{0, "0th"}, {1, "1st"}, {2, "2nd"}, {3, "3rd"}, {4, "4th"},
+		{11, "11th"}, {12, "12th"}, {13, "13th"}, {21, "21st"}, {22, "22nd"}, {101, "101st"}, {111, "111th"}, {1013, "1013th"}};
+	for (const auto& [n, text] : ordinals) {
+		CHECK(web::ordinal(n) == text);
+	}
+
+	app::Config config;
+	web::Fonts fonts;
+	fonts.regular = fonts.bold = true;
+	const std::string theme = web::themeCss(config.web, fonts);
+	CHECK(theme.find("--background: #8c9487;") != std::string::npos && theme.find("--solid-link: #fecc04;") != std::string::npos);
+	CHECK(theme.find("Sys-Bold.otf") != std::string::npos && theme.find("Sys-Italic.otf") == std::string::npos);
+
+	// The server, with figures of its own.
+	struct Fake : web::SideSource {
+		web::SideData data;
+		web::SideData side() const override { return data; }
+	} fake;
+	fake.data.listsReady = true;
+	fake.data.stats.ready = true;
+	fake.data.stats.levels = 4690;
+	fake.data.stats.scoresTotal = 1234567;
+	web::LatestScore s;
+	s.playerId = 5;
+	s.player = "<b>x</b>";
+	s.board = "SI-A-00-00";
+	s.rank = 3;
+	fake.data.scores.push_back(s);
+	web::LatestUserlevel u;
+	u.id = 30000;
+	u.name = "a & b";
+	u.authorId = 7;
+	fake.data.userlevels.push_back(u);
+	config.web.address = "127.0.0.1";
+	web::WebServer server(config, fake);
+	std::string error;
+	CHECK(server.bind(error, true) && server.port() > 0);
+	server.start();
+	httplib::Client client("127.0.0.1", server.port());
+	client.set_connection_timeout(5);
+	client.set_read_timeout(5);
+	auto home = client.Get("/");
+	CHECK(home && home->status == 200 && home->get_header_value("Content-Type").find("text/html") == 0);
+	if (home) {
+		const std::string& b = home->body;
+		CHECK(b.find("<div id=\"logo\"><a href=\"/\">API++</a></div>") != std::string::npos);
+		CHECK(b.find("&lt;b&gt;x&lt;/b&gt;") != std::string::npos && b.find("<b>x</b>") == std::string::npos);
+		CHECK(b.find("SI-A-00-00") != std::string::npos && b.find(">3rd<") != std::string::npos);
+		CHECK(b.find("a &amp; b") != std::string::npos && b.find("player 7") != std::string::npos);
+		CHECK(b.find("4,690") != std::string::npos && b.find("1,234,567") != std::string::npos);
+		CHECK(b.find("href=\"https://discord.gg/nplusplus\"") != std::string::npos);
+		CHECK(b.find("Pick a function") != std::string::npos);
+		CHECK(home->get_header_value("X-Content-Type-Options") == "nosniff");
+	}
+	auto style = client.Get("/style.css");
+	CHECK(style && style->status == 200 && style->body.find("#columns") != std::string::npos &&
+		style->get_header_value("Content-Type").find("text/css") == 0);
+	auto themeRes = client.Get("/theme.css");
+	CHECK(themeRes && themeRes->status == 200 && themeRes->body.find("--text: #000000;") != std::string::npos);
+	auto scores = client.Get("/scores");
+	CHECK(scores && scores->status == 200 && scores->body.find("Not available yet") != std::string::npos &&
+		scores->body.find("class=\"current\"") != std::string::npos);
+	auto missing = client.Get("/nothing/here");
+	CHECK(missing && missing->status == 404 && missing->body.find("There is no page") != std::string::npos);
+	auto font = client.Get("/fonts/Sys.otf"); // no game_dir: none served
+	CHECK(font && font->status == 404);
+	auto post = client.Post("/", "x", "text/plain");
+	CHECK(post && post->status >= 400);
+	server.stop();
 }
 
 // The request counter: addresses taken apart, the brief descriptions, the
@@ -751,6 +876,7 @@ int main(int argc, char** argv)
 	testTraffic();
 	testDump();
 	testNetworkReport();
+	testWeb();
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures == 0 ? 0 : 1;
 }

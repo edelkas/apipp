@@ -1,6 +1,6 @@
 // apipp: a third-party API server for N++.
 //
-//   apipp [--config FILE] start [--daemon]
+//   apipp [--config FILE] start [--daemon] [--port N] [--local] [--no-server]
 //   apipp [--config FILE] init
 //   apipp [--config FILE] seed levels [--fixture FILE]
 //   apipp [--config FILE] seed userlevels [--restart] [--mode solo|coop|race]
@@ -76,7 +76,7 @@ Args parseArgs(int argc, char** argv, int from)
 {
 	// Options without a value.
 	static const char* const kFlags[] = {"--debug-curl", "--login", "--no-app-id", "--no-steam-id", "--restart",
-		"--version", "--help", "--no-simulate", "--redo", "--remove", "--daemon", "--force"};
+		"--version", "--help", "--no-simulate", "--redo", "--remove", "--daemon", "--force", "--local", "--no-server"};
 	Args a;
 	for (int i = from; i < argc; i++) {
 		const std::string arg = argv[i];
@@ -749,8 +749,11 @@ char** mainArgv = nullptr;
 const char* const kUsage =
 	"usage: apipp [--config FILE] COMMAND\n"
 	"\n"
-	"  start [--daemon]              keep the database up to date from the server, with a prompt\n"
-	"                                (help, network, quit); --daemon: in the background instead\n"
+	"  start [--daemon] [--port N] [--local] [--no-server]\n"
+	"                                keep the database up to date from the server, with a prompt\n"
+	"                                (help, network, quit); --daemon: in the background instead.\n"
+	"                                Serves the web pages ([web]; --port, --local: 127.0.0.1 only,\n"
+	"                                --no-server: none)\n"
 	"  init                          create the database and its tables\n"
 	"  upgrade                       take the database's schema to this version's\n"
 	"  seed levels [--fixture FILE]  the official levels, episodes and stories (and their maps)\n"
@@ -824,6 +827,21 @@ int serviceCommand(const std::string& command, const Args& a)
 	APIPP_LOG_DEBUG("apipp %s: %s", APIPP_VERSION, command.c_str());
 	int rc = 2;
 	if (command == "start") {
+		// The web server's options win over [web].
+		if (a.has("port")) {
+			char* end = nullptr;
+			const long port = std::strtol(a.get("port").c_str(), &end, 10);
+			if (a.get("port").empty() || *end != '\0' || port < 1 || port > 65535) {
+				return fail("start: --port takes a port, 1 to 65535");
+			}
+			config.web.port = static_cast<int>(port);
+		}
+		if (a.has("local")) {
+			config.web.address = "127.0.0.1";
+		}
+		if (a.has("no-server")) {
+			config.web.enabled = false;
+		}
 		if (a.has("daemon") && !util::isDaemon()) {
 			std::string error;
 			const int status = util::daemonize(mainArgc, mainArgv, error);

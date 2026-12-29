@@ -9,6 +9,9 @@ the work goes on in the background:
 | `network` | the server figures, the latest requests and the next ones, redrawn in place ([below](#the-network-report)); any key returns to the prompt |
 | `quit` (or Ctrl+C) | stop: the request in flight ends, what was fetched is stored, the cursors are saved |
 
+`apipp start` also serves the web pages (docs/web.md: `--port N`, `--local`,
+`--no-server`).
+
 `apipp start --daemon` starts the same work in a background process and
 returns once that process reports it runs (or why it could not: the
 database, the lock, the Steam logon). On Linux the process leaves the

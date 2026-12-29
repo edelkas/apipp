@@ -31,6 +31,8 @@
 #include "gameside/traffic.h"
 #include "util/daemon.h"
 #include "util/terminal.h"
+#include "web/data.h"
+#include "web/server.h"
 
 namespace app {
 
@@ -376,6 +378,17 @@ int startPipeline(const Config& config, bool background)
 	if (!p.open(error)) {
 		return refuse(error);
 	}
+	// The web pages: the port taken now, so that a busy one stops the start
+	// before the Steam logon.
+	std::unique_ptr<web::DatabaseSide> side;
+	std::unique_ptr<web::WebServer> server;
+	if (config.web.enabled) {
+		side = std::make_unique<web::DatabaseSide>(config);
+		server = std::make_unique<web::WebServer>(config, *side);
+		if (!server->bind(error)) {
+			return refuse("web: " + error);
+		}
+	}
 	SteamAccount account;
 	if (!account.start(config.steam, error)) {
 		return refuse(error);
@@ -386,16 +399,27 @@ int startPipeline(const Config& config, bool background)
 	p.start();
 	APIPP_LOG_INFO("start: apipp %s runs as process %ld%s", APIPP_VERSION, util::currentPid(),
 		background ? " in the background" : "");
+	std::string webLine = "The web pages are off (--no-server).";
+	if (server) {
+		side->start();
+		server->start();
+		webLine = "The web pages are at " + server->url() + (config.web.address == "0.0.0.0" ? " (every address)" : "");
+		APIPP_LOG_INFO("web: serving at %s", server->url().c_str());
+	}
 	if (background) {
 		util::reportStart(true, std::string());
 		while (!stopRequested && p.running()) {
 			std::this_thread::sleep_for(std::chrono::milliseconds(250));
 		}
 	} else {
-		std::printf("API++ %s keeps the database %s up to date:\n%s\nType help for the commands.\n", APIPP_VERSION,
-			config.database.database.c_str(), plan.c_str());
+		std::printf("API++ %s keeps the database %s up to date:\n%s\n%s\nType help for the commands.\n", APIPP_VERSION,
+			config.database.database.c_str(), plan.c_str(), webLine.c_str());
 		runPrompt(p, config);
 		std::printf("Stopping: the request in flight ends, then what was fetched is stored...\n");
+	}
+	if (server) {
+		server->stop();
+		side->stop();
 	}
 	p.stop();
 	stopGameside();

@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <map>
 #include <string>
+#include <vector>
 
 namespace app {
 
@@ -75,6 +76,46 @@ struct Config {
 		double reportRefresh = 1;       // seconds between the report's refreshes
 		bool color = true;              // ANSI colors in the report, where the terminal shows them
 	} network;
+
+	// The web pages `apipp start` serves (docs/web.md).
+	struct Web {
+		bool enabled = true;            // false: no web server (start --no-server)
+		std::string address = "0.0.0.0"; // where to listen (start --local: 127.0.0.1)
+		int port = 0;                   // 0: 80, or 443 with TLS (start --port)
+		std::string tlsCert;            // PEM certificate (chain) and key: HTTPS when both are given
+		std::string tlsKey;
+		int threads = 8;                // requests served at once
+		std::string gameDir;            // N++'s NPP folder: its Fonts/Sys*.otf and npp.ico ("" none)
+		int latestScores = 5;           // rows of the latest highscores
+		int latestTop = 20;             // ... only runs ranked this high (0th to 19th); 0 any rank
+		int latestUserlevels = 5;       // rows of the latest userlevels
+		double latestRefresh = 10;      // seconds between reads of those lists
+		double statsRefresh = 60;       // seconds between recounts of the stats
+		std::string palette = "vasquez";
+		// The pages' colours: a swatch and an index in it, as the game names
+		// its colours (src/web/palettes.h).
+		struct Colour {
+			std::string swatch;
+			int index;
+		};
+		struct Colours {
+			Colour background{"BACKGROUND", 2};  // the play area's background
+			Colour solid{"BACKGROUND", 0};       // the tiles: bars and table headers
+			Colour border{"BACKGROUND", 1};      // the tiles' outline
+			Colour text{"NINJA", 0};             // text on the background
+			Colour link{"NINJA", 1};             // links on the background
+			Colour solidText{"MENU", 28};        // text on the solid colour (the level's name in play)
+			Colour solidLink{"TIME_BAR", 0};     // links on it (the time bar's time left)
+		} colors;
+		struct Link {
+			std::string name;
+			std::string url;
+		};
+		std::vector<Link> links = {{"Discord", "https://discord.gg/nplusplus"}};
+
+		// The port to listen on.
+		int effectivePort() const { return port != 0 ? port : (tlsCert.empty() ? 80 : 443); }
+	} web;
 };
 
 // Reads `path` into `config` (keys missing from the file keep their

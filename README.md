@@ -29,13 +29,18 @@ official server's data. Work in progress. So far:
   sends one request at a time and waits for the game's callback.
 - **The protocol reference** (docs/protocol.md): every request, its answer
   and the server's quirks, checked against the code and the live server.
+- **Web pages** (`apipp start`, docs/web.md): plain HTML and CSS in the
+  game's palette colours and font, laid out like pouet.net: the latest
+  highscores and userlevels, the archive's stats, links; the functions
+  (scores, rankings, levels, userlevels, players, search) come next.
 
-Planned: a configurable HTTP API.
+Planned: the web functions, then a configurable HTTP API.
 
 ## Usage
 
 ```
 apipp [--config FILE] start [--daemon]      keep the database up to date (a prompt: help, network, quit)
+      [--port N] [--local] [--no-server]    and serve the web pages (docs/web.md)
 apipp [--config FILE] init                  create the database and its tables
 apipp [--config FILE] upgrade               an older database's schema to this version's
 apipp [--config FILE] seed levels           the official campaign, from the built-in fixture
@@ -62,7 +67,8 @@ at the page it was on. `seed levels` takes `--fixture FILE` for another
 fixture. The `scores` commands are in docs/scores.md (B: `level`, `episode`,
 `story` or `userlevel`); they run ngine, `[general] ngine` in the config.
 `start`, its intervals and the network report are in docs/pipeline.md;
-`export` and `import` in docs/dump.md.
+`export` and `import` in docs/dump.md; the web pages and their options in
+docs/web.md.
 
 ## Building
 
@@ -149,8 +155,10 @@ server is refused, and mock runs use a placeholder account and ticket.
 | `src/levels` | the level list parser, the levels fixture (and its builder) |
 | `src/fixtures` | the players and scores fixtures |
 | `src/util` | files, processes, the daemon, the terminal, UTF-8, the progress bar |
+| `src/web` | the web server, the pages, the palettes, the figures they show |
+| `web/` | the pages' stylesheet (built in) |
 | `tests/` | unit tests (`apipp_tests`) |
 | `data/levels.bin` | the levels fixture (docs/fixtures.md) |
 | `data/players.bin`, `data/scores.bin` | the players and scores fixtures (docs/fixtures.md) |
 | `npp/` | N++'s code, synced by the reconstruction's `tools/modules/sync_apipp.py`; do not edit here |
-| `docs/` | protocol.md, steam.md, database.md, scores.md, pipeline.md, config.md, fixtures.md, dump.md |
+| `docs/` | protocol.md, steam.md, database.md, scores.md, pipeline.md, config.md, fixtures.md, dump.md, web.md |

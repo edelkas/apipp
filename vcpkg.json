@@ -1,8 +1,16 @@
 {
   "name": "apipp",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "A third-party API for N++ highscore leaderboards",
   "dependencies": [
+    {
+      "name": "cpp-httplib",
+      "default-features": false,
+      "features": [
+        "openssl",
+        "zlib"
+      ]
+    },
     {
       "name": "curl",
       "default-features": false,
