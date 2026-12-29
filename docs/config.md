@@ -102,3 +102,14 @@ The intervals of both sections are what `apipp start` keeps
 ([pipeline.md](pipeline.md)). `0` is full throttle: one request after
 another (the other tasks still get their turns). `-1` turns the task off.
 `seed userlevels` reads page after page without waiting.
+
+## [network]
+
+| Key | Default | |
+|---|---|---|
+| `rate_window` | `300` | seconds the rates of the network report are over (10 to 86400) |
+| `report_refresh` | `1` | seconds between the network report's redraws (0.1 to 3600; a fraction is fine) |
+| `color` | `true` | colors in the network report, on a terminal that shows them |
+
+The figures and the report are in [pipeline.md](pipeline.md). Every request
+to the server is in the log at `level = "debug"`.

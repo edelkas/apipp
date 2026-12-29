@@ -19,6 +19,8 @@ Level parseLevel(const std::string& name);
 // Opens the file (path "" for none); false with `error` set when it cannot.
 bool open(const std::string& path, Level fileLevel, Level consoleLevel, bool append, std::string& error);
 void close();
+// While paused, nothing goes to stderr (the file still gets everything).
+void pauseConsole(bool paused);
 
 void write(Level level, const char* format, ...)
 #if defined(__GNUC__)

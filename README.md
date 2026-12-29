@@ -14,7 +14,12 @@ official server's data. Work in progress. So far:
 - **Kept up to date** (`apipp start`, docs/pipeline.md): the newest and
   older userlevel pages, every campaign and userlevel board's top 20, and
   every replay up to the highest id known, on configurable intervals; new
-  replays archived and simulated as they come.
+  replays archived and simulated as they come. Every request to the server
+  counted (the database's life, the session, the last minutes) and shown
+  live at the prompt (`network`).
+- **Dumps** (`apipp export`, `apipp import`, docs/dump.md): the whole
+  database in one file of typed tables, independent of MySQL; an import
+  adds what a database lacks and keeps what it has.
 - **A Steam client** (`src/steam`): logon with a refresh token or a password,
   app ownership tickets, and the session auth tickets N++'s server checks,
   without the Steam client (docs/steam.md).
@@ -30,7 +35,7 @@ Planned: a configurable HTTP API.
 ## Usage
 
 ```
-apipp [--config FILE] start [--daemon]      keep the database up to date (a prompt: help, quit)
+apipp [--config FILE] start [--daemon]      keep the database up to date (a prompt: help, network, quit)
 apipp [--config FILE] init                  create the database and its tables
 apipp [--config FILE] upgrade               an older database's schema to this version's
 apipp [--config FILE] seed levels           the official campaign, from the built-in fixture
@@ -42,6 +47,8 @@ apipp [--config FILE] scores fetch --board B --id N [--to M] [--no-simulate]
 apipp [--config FILE] scores simulate [--board B [--id N]] [--redo]
 apipp [--config FILE] scores refresh [--board B [--id N]]
 apipp [--config FILE] scores status
+apipp [--config FILE] export FILE [--force] the whole database to a dump file
+apipp [--config FILE] import FILE           a dump into the database (what it has is kept)
 apipp version
 apipp fixture build --levels DIR --out FILE the fixture, from the game's NPP/Levels
 apipp [--config FILE] fixture players|scores --source-db NAME --out FILE
@@ -54,7 +61,8 @@ solo|coop|race` and `--restart` (from page 0 again); interrupted, it resumes
 at the page it was on. `seed levels` takes `--fixture FILE` for another
 fixture. The `scores` commands are in docs/scores.md (B: `level`, `episode`,
 `story` or `userlevel`); they run ngine, `[general] ngine` in the config.
-`start` and its intervals are in docs/pipeline.md.
+`start`, its intervals and the network report are in docs/pipeline.md;
+`export` and `import` in docs/dump.md.
 
 ## Building
 
@@ -131,17 +139,18 @@ server is refused, and mock runs use a placeholder account and ticket.
 | Path | Contents |
 |---|---|
 | `src/steam` | the Steam client (CM over WebSocket, logon, tickets, TicketKeeper) |
-| `src/gameside` | the game's collaborators: svars, OpSys, Steamworks stand-in, request driver |
+| `src/gameside` | the game's collaborators: svars, OpSys, Steamworks stand-in, request driver, the request counter |
 | `src/main.cpp` | the CLI |
 | `src/app` | the commands, the config, the log, the Steam account |
-| `src/db` | MySQL: the connection, the schema, players, userlevels |
+| `src/db` | MySQL: the connection, the schema, players, userlevels, the server figures |
+| `src/dump` | the dump format (export, import), engine-independent |
 | `src/scores` | runs: archiving, ngine, bests, ranks, unfolding |
 | `src/pipeline` | `start`'s scheduler, fetcher and processor |
 | `src/levels` | the level list parser, the levels fixture (and its builder) |
 | `src/fixtures` | the players and scores fixtures |
-| `src/util` | files, processes, the daemon, UTF-8, the progress bar |
+| `src/util` | files, processes, the daemon, the terminal, UTF-8, the progress bar |
 | `tests/` | unit tests (`apipp_tests`) |
 | `data/levels.bin` | the levels fixture (docs/fixtures.md) |
 | `data/players.bin`, `data/scores.bin` | the players and scores fixtures (docs/fixtures.md) |
 | `npp/` | N++'s code, synced by the reconstruction's `tools/modules/sync_apipp.py`; do not edit here |
-| `docs/` | protocol.md, steam.md, database.md, scores.md, pipeline.md, config.md, fixtures.md |
+| `docs/` | protocol.md, steam.md, database.md, scores.md, pipeline.md, config.md, fixtures.md, dump.md |

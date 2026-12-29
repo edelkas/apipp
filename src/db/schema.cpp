@@ -249,6 +249,17 @@ int createMissing(Connection& c, const std::vector<std::string>& statements)
 
 } // namespace
 
+std::vector<std::string> tableNames()
+{
+	std::vector<std::string> names;
+	for (const std::string& sql : allTables()) {
+		names.push_back(tableName(sql));
+	}
+	return names;
+}
+
+std::string pipelineLockName(const std::string& database) { return "apipp_pipeline_" + database; }
+
 void createDatabase(Connection& c, const std::string& name)
 {
 	c.exec("CREATE DATABASE IF NOT EXISTS " + Connection::identifier(name) +

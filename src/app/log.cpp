@@ -15,6 +15,7 @@ std::mutex lock;
 FILE* file = nullptr;
 Level fileLevel = kInfo;
 Level consoleLevel = kWarning;
+bool consolePaused = false; // (the prompt's live report has the terminal)
 
 const char* name(Level level)
 {
@@ -84,6 +85,12 @@ bool open(const std::string& path, Level toFile, Level toConsole, bool append, s
 	return true;
 }
 
+void pauseConsole(bool paused)
+{
+	std::lock_guard<std::mutex> guard(lock);
+	consolePaused = paused;
+}
+
 void close()
 {
 	std::lock_guard<std::mutex> guard(lock);
@@ -97,7 +104,7 @@ void write(Level level, const char* format, ...)
 {
 	std::lock_guard<std::mutex> guard(lock);
 	const bool toFile = file != nullptr && level >= fileLevel;
-	const bool toConsole = level >= consoleLevel;
+	const bool toConsole = level >= consoleLevel && !consolePaused;
 	if (!toFile && !toConsole) {
 		return;
 	}

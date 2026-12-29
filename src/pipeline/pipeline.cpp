@@ -17,8 +17,10 @@
 #include "db/connection.h"
 #include "db/players.h"
 #include "db/schema.h"
+#include "db/traffic.h"
 #include "db/userlevels.h"
 #include "gameside/gameside.h"
+#include "gameside/traffic.h"
 #include "levels/level_list.h"
 #include "pipeline/scheduler.h"
 #include "scores/answers.h"
@@ -177,6 +179,30 @@ struct Counters {
 	uint64_t resolved = 0;       // ... answered (the replay, or none by that id)
 };
 
+// The fetcher's state as the report reads it (copied after each request).
+struct Snapshot {
+	Scheduler scheduler;
+	std::vector<std::pair<Task, int>> tasks; // each task and its mode
+	int sweepPage[3] = {1, 1, 1};
+	size_t campaignPos = 0;
+	std::vector<uint32_t> userlevelsAhead; // the next userlevel boards, in order
+	uint64_t replayNext[3] = {0, 0, 0};
+	int64_t replayMax[3] = {-1, -1, -1};
+	int replayTurn = 0;
+	bool retryDue = false;
+	bool hasUserlevels = false;
+	double pauseUntil = 0;    // steady seconds
+	std::string inFlight;     // the task whose request is out ("" none)
+	double inFlightSince = 0; // steady seconds
+};
+
+const double kTrafficSaveEvery = 60; // seconds between writes of the server figures
+
+double unixSeconds()
+{
+	return std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
 } // namespace
 
 struct Pipeline::Impl {
@@ -215,7 +241,7 @@ struct Pipeline::Impl {
 	double startedAt = 0;
 
 	// Between the threads.
-	std::mutex queueLock;
+	mutable std::mutex queueLock;
 	std::condition_variable queueSpace; // the fetcher waits for room
 	std::condition_variable queueItems; // the processor waits for answers
 	std::deque<Result> queue;
@@ -233,6 +259,16 @@ struct Pipeline::Impl {
 
 	mutable std::mutex countersLock;
 	Counters counters;
+
+	// For the report: the fetcher's state, and the server figures saved.
+	mutable std::mutex snapshotLock;
+	Snapshot snapshot;
+	uint64_t aheadFor = UINT64_MAX; // userlevelNext when userlevelsAhead was read
+	std::vector<uint32_t> userlevelsAhead;
+	mutable std::mutex trafficLock;
+	gameside::TrafficTotals savedTraffic; // in metadata
+	std::string trafficSince;
+	double lastTrafficSave = 0;
 
 	std::thread fetcher;
 	std::thread processor;
@@ -282,7 +318,7 @@ struct Pipeline::Impl {
 			pc.connect(options(config));
 			// One pipeline per database: a lock held by the fetcher's
 			// connection for as long as it lives.
-			if (fc.scalar("SELECT GET_LOCK(" + fc.quote("apipp_pipeline_" + config.database.database) + ", 0)") != "1") {
+			if (fc.scalar("SELECT GET_LOCK(" + fc.quote(db::pipelineLockName(config.database.database)) + ", 0)") != "1") {
 				error = "another `apipp start` keeps the database " + config.database.database + " up to date already";
 				return false;
 			}
@@ -346,6 +382,10 @@ struct Pipeline::Impl {
 			replayMax[type] = std::stoll(fc.scalar(kMaxima[type]));
 		}
 		orphanCount = std::stoull(pc.scalar("SELECT COUNT(*) FROM orphan_replays"));
+		{
+			std::lock_guard<std::mutex> guard(trafficLock);
+			savedTraffic = db::savedTraffic(fc, trafficSince);
+		}
 		const std::vector<db::Row> failed = fc.query("SELECT COUNT(*), COALESCE(SUM(next_retry_at <= UTC_TIMESTAMP()), 0) "
 			"FROM failed_replays");
 		failedCount = std::stoull(*failed[0][0]);
@@ -471,10 +511,52 @@ struct Pipeline::Impl {
 		}
 	}
 
+	// The fetcher's state for the report (on the fetcher's thread). The next
+	// userlevel boards are looked up when the cursor moved.
+	void publish(const std::string& inFlight, double since)
+	{
+		if (aheadFor != userlevelNext) {
+			aheadFor = userlevelNext;
+			userlevelsAhead.clear();
+			try {
+				const std::string from = std::to_string(userlevelNext);
+				for (const char* sql : {"SELECT id FROM userlevels WHERE id >= ", "SELECT id FROM userlevels WHERE id < "}) {
+					for (const db::Row& r : fc.query(sql + from + " ORDER BY id LIMIT 8")) {
+						if (userlevelsAhead.size() < 8) {
+							userlevelsAhead.push_back(static_cast<uint32_t>(std::stoul(*r[0])));
+						}
+					}
+				}
+			} catch (const db::Error&) {
+				aheadFor = UINT64_MAX; // (the fetcher's own query reports a lost connection)
+			}
+		}
+		std::lock_guard<std::mutex> guard(snapshotLock);
+		snapshot.scheduler = scheduler;
+		snapshot.tasks.clear();
+		for (const TaskState& t : tasks) {
+			snapshot.tasks.emplace_back(t.task, t.mode);
+		}
+		for (int k = 0; k < 3; k++) {
+			snapshot.sweepPage[k] = sweepPage[k];
+			snapshot.replayNext[k] = replayNext[k];
+			snapshot.replayMax[k] = replayMax[k];
+		}
+		snapshot.campaignPos = campaignPos;
+		snapshot.userlevelsAhead = userlevelsAhead;
+		snapshot.replayTurn = replayTurn;
+		snapshot.retryDue = retryDue;
+		snapshot.hasUserlevels = hasUserlevels;
+		snapshot.pauseUntil = pauseUntil;
+		snapshot.inFlight = inFlight;
+		snapshot.inFlightSince = since;
+	}
+
 	void fetchLoop()
 	{
 		db::ThreadScope scope;
 		while (!stopping) {
+			publish(std::string(), 0);
 			const double now = seconds();
 			if (now < pauseUntil) {
 				sleepFor(pauseUntil - now);
@@ -505,6 +587,7 @@ struct Pipeline::Impl {
 				continue;
 			}
 			TaskState& t = tasks[static_cast<size_t>(i)];
+			publish(scheduler.name(i), now);
 			std::string what, why;
 			Outcome outcome = Outcome::Failed;
 			try {
@@ -1153,6 +1236,23 @@ struct Pipeline::Impl {
 		}
 	}
 
+	// The server figures not saved yet, into metadata (on the processor's
+	// thread). A failure leaves them for the next save.
+	void saveTrafficNow()
+	{
+		lastTrafficSave = seconds();
+		try {
+			const gameside::TrafficTotals t = db::saveTraffic(pc);
+			std::lock_guard<std::mutex> guard(trafficLock);
+			savedTraffic.add(t);
+			if (trafficSince.empty() && t.total() > 0) {
+				trafficSince = pc.scalar("SELECT `value` FROM metadata WHERE `key` = 'server_traffic_since'");
+			}
+		} catch (const db::Error& e) {
+			APIPP_LOG_WARNING("server figures: not saved this time: %s", e.what());
+		}
+	}
+
 	void processLoop()
 	{
 		db::ThreadScope scope;
@@ -1185,12 +1285,170 @@ struct Pipeline::Impl {
 				lastSummary = seconds();
 				APIPP_LOG_INFO("pipeline: %s", summaryLine().c_str());
 			}
+			if (seconds() - lastTrafficSave >= kTrafficSaveEvery) {
+				saveTrafficNow();
+			}
 		}
+		saveTrafficNow(); // (the fetcher has stopped: every request is counted)
 		{
 			std::lock_guard<std::mutex> guard(queueLock);
 			processorDone = true;
 		}
 		queueSpace.notify_all();
+	}
+
+	// -- the report -----------------------------------------------------------
+
+	static std::vector<std::pair<std::string, std::string>> boardParams(Board board, uint32_t id)
+	{
+		const char* key = board == Board::Episode ? "episode_id" : board == Board::Story ? "story_id" : "level_id";
+		return {{key, std::to_string(id)}, {"qt", "0"}};
+	}
+
+	// The requests the fetcher makes next, from a copy of its state: the
+	// scheduler run forward with each request taking the recent average.
+	std::vector<Upcoming> upcoming(size_t n) const
+	{
+		Snapshot s;
+		{
+			std::lock_guard<std::mutex> guard(snapshotLock);
+			s = snapshot;
+		}
+		double covered = 0;
+		const gameside::TrafficTotals w = gameside::windowTraffic(covered);
+		const double each = w.total() > 0 ? w.seconds / static_cast<double>(w.total()) : 0.15;
+		const double nowSteady = seconds();
+		const double nowUnix = unixSeconds();
+		double t = std::max(nowSteady, s.pauseUntil);
+		if (!s.inFlight.empty()) {
+			t = std::max(t, s.inFlightSince + each);
+		}
+		size_t ahead = 0;
+		std::vector<Upcoming> out;
+		for (int guard = 0; out.size() < n && guard < 10000 && !stopping; guard++) {
+			std::vector<bool> work(s.tasks.size());
+			for (size_t i = 0; i < s.tasks.size(); i++) {
+				switch (s.tasks[i].first) {
+				case Task::Campaign:
+					work[i] = !campaign.empty();
+					break;
+				case Task::UserlevelScores:
+					work[i] = s.hasUserlevels && !s.userlevelsAhead.empty();
+					break;
+				case Task::Replays:
+					work[i] = s.retryDue;
+					for (int k = 0; k < 3; k++) {
+						work[i] = work[i] || static_cast<int64_t>(s.replayNext[k]) <= s.replayMax[k];
+					}
+					break;
+				default:
+					work[i] = true;
+				}
+			}
+			double wait = 0;
+			const int i = s.scheduler.pick(t, work, wait);
+			if (i < 0) {
+				if (wait < 0) {
+					break;
+				}
+				t += std::max(wait, 0.001);
+				continue;
+			}
+			Upcoming u;
+			u.at = nowUnix + (t - nowSteady);
+			u.task = s.scheduler.name(i);
+			std::vector<std::pair<std::string, std::string>> params;
+			const int mode = s.tasks[static_cast<size_t>(i)].second;
+			switch (s.tasks[static_cast<size_t>(i)].first) {
+			case Task::Newest:
+				u.name = "query_levels";
+				params = {{"qt", "10"}, {"mode", std::to_string(mode)}, {"page", "0"}};
+				break;
+			case Task::Sweep:
+				u.name = "query_levels";
+				params = {{"qt", "10"}, {"mode", std::to_string(mode)}, {"page", std::to_string(s.sweepPage[mode]++)}};
+				break;
+			case Task::Campaign: {
+				const CampaignBoard& b = campaign[s.campaignPos];
+				s.campaignPos = (s.campaignPos + 1) % campaign.size();
+				u.name = "get_scores";
+				params = boardParams(b.board, b.id);
+				break;
+			}
+			case Task::UserlevelScores:
+				u.name = "get_scores";
+				params = boardParams(Board::Userlevel, s.userlevelsAhead[ahead % s.userlevelsAhead.size()]);
+				if (++ahead >= s.userlevelsAhead.size()) {
+					s.hasUserlevels = false; // (no further ids read)
+				}
+				break;
+			case Task::Replays: {
+				u.name = "get_replay";
+				if (s.retryDue) {
+					s.retryDue = false;
+					u.params = "a failed replay, again";
+					break;
+				}
+				for (int k = 0; k < 3; k++) {
+					const int type = (s.replayTurn + k) % 3;
+					if (static_cast<int64_t>(s.replayNext[type]) <= s.replayMax[type]) {
+						params = {{"replay_id", std::to_string(s.replayNext[type]++)},
+							{"qt", type == 0 ? "0" : type == 1 ? "1" : "4"}};
+						s.replayTurn = (type + 1) % 3;
+						break;
+					}
+				}
+				break;
+			}
+			}
+			if (u.params.empty()) {
+				u.params = gameside::describeRequest(u.name, params);
+			}
+			out.push_back(u);
+			s.scheduler.ran(i, t, t + each);
+			t += each;
+		}
+		return out;
+	}
+
+	Status status() const
+	{
+		Status st;
+		{
+			std::lock_guard<std::mutex> guard(snapshotLock);
+			st.inFlight = snapshot.inFlight;
+			st.inFlightFor = snapshot.inFlight.empty() ? 0 : seconds() - snapshot.inFlightSince;
+			st.pausedFor = std::max(0.0, snapshot.pauseUntil - seconds());
+			for (int k = 0; k < 3; k++) {
+				st.replayNext[k] = snapshot.replayNext[k];
+				st.replayMax[k] = snapshot.replayMax[k];
+			}
+		}
+		{
+			std::lock_guard<std::mutex> guard(queueLock);
+			st.queued = queue.size();
+		}
+		{
+			std::lock_guard<std::mutex> guard(countersLock);
+			st.requests = counters.requests;
+			st.failures = counters.failures;
+			st.skipped = counters.skipped;
+			st.replaysFailed = counters.replaysFailed;
+		}
+		st.runningFor = seconds() - startedAt;
+		return st;
+	}
+
+	gameside::TrafficTotals lifetime(std::string& since) const
+	{
+		gameside::TrafficTotals t;
+		{
+			std::lock_guard<std::mutex> guard(trafficLock);
+			t = savedTraffic;
+			since = trafficSince;
+		}
+		t.add(gameside::peekUnsavedTraffic());
+		return t;
 	}
 
 	std::string summaryLine() const
@@ -1250,6 +1508,7 @@ void Pipeline::start()
 	Impl& p = *impl_;
 	p.startedAt = seconds();
 	p.lastSummary = p.startedAt;
+	p.lastTrafficSave = p.startedAt;
 	p.scheduler.restart(p.startedAt); // (open() came before the Steam logon)
 	APIPP_LOG_INFO("pipeline: starting\n%s", p.plan().c_str());
 	p.started = true;
@@ -1286,5 +1545,11 @@ std::string Pipeline::failure() const
 }
 
 std::string Pipeline::summary() const { return impl_->summaryLine(); }
+
+std::vector<Upcoming> Pipeline::upcoming(size_t n) const { return impl_->upcoming(n); }
+
+Status Pipeline::status() const { return impl_->status(); }
+
+gameside::TrafficTotals Pipeline::lifetimeTraffic(std::string& since) const { return impl_->lifetime(since); }
 
 } // namespace pipeline

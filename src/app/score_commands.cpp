@@ -11,8 +11,10 @@
 #include "scores/answers.h"
 
 #include "app/log.h"
+#include "app/network_report.h"
 #include "app/steam_account.h"
 #include "db/connection.h"
+#include "db/traffic.h"
 #include "db/players.h"
 #include "db/schema.h"
 #include "gameside/gameside.h"
@@ -256,6 +258,11 @@ int fetchScores(const Config& config, const std::string& boardName, uint32_t fir
 		rc = 1;
 	}
 	stopGameside();
+	try {
+		db::saveTraffic(c);
+	} catch (const db::Error& e) {
+		APIPP_LOG_WARNING("scores fetch: the server figures were not saved: %s", e.what());
+	}
 	printStats(total);
 	return rc;
 }
@@ -594,6 +601,19 @@ int printScoresStatus(const Config& config)
 					(row[3] ? ", the first at " + *row[3] : std::string(", none to retry")) + ")";
 			}
 			std::printf("Failed replays (every try failed; retried by start): %s\n", text.c_str());
+		}
+		std::string since;
+		const gameside::TrafficTotals t = db::savedTraffic(c, since);
+		if (t.total() > 0) {
+			std::printf("Server: %s requests since %s UTC (get_scores %s, get_replay %s, query_levels %s, login %s, "
+				"other %s; %s failed), %s received, %s sent, %.0f s waited\n", thousandsOf(t.total()).c_str(), since.c_str(),
+				thousandsOf(t.requests[static_cast<int>(gameside::RequestKind::GetScores)]).c_str(),
+				thousandsOf(t.requests[static_cast<int>(gameside::RequestKind::GetReplay)]).c_str(),
+				thousandsOf(t.requests[static_cast<int>(gameside::RequestKind::QueryLevels)]).c_str(),
+				thousandsOf(t.requests[static_cast<int>(gameside::RequestKind::Login)]).c_str(),
+				thousandsOf(t.requests[static_cast<int>(gameside::RequestKind::Other)]).c_str(), thousandsOf(t.failed).c_str(),
+				bytesText(static_cast<double>(t.bytesIn)).c_str(), bytesText(static_cast<double>(t.bytesOut)).c_str(),
+				t.seconds);
 		}
 		return 0;
 	} catch (const db::Error& e) {

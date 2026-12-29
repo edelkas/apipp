@@ -1,5 +1,6 @@
 #include "config.h"
 
+#include <cstdio>
 #include <cstdlib>
 #include <set>
 #include <sstream>
@@ -46,6 +47,21 @@ public:
 				out = static_cast<int>(*v);
 			} else {
 				fail(key, "an integer from " + std::to_string(low) + " to " + std::to_string(high));
+			}
+		}
+	}
+	// A number of seconds: an integer or a float, from low to high.
+	void seconds(const char* key, double& out, double low, double high)
+	{
+		known_.insert(key);
+		if (const toml::node* node = find(key)) {
+			auto v = node->value<double>(); // (toml++ converts integers too)
+			if (v && *v >= low && *v <= high) {
+				out = *v;
+			} else {
+				char range[64];
+				std::snprintf(range, sizeof range, "a number of seconds from %g to %g", low, high);
+				fail(key, range);
 			}
 		}
 	}
@@ -167,7 +183,7 @@ bool loadConfig(const std::string& path, Config& config, std::string& error)
 		return false;
 	}
 	error.clear();
-	static const char* const kSections[] = {"general", "database", "steam", "log", "server", "userlevels", "scores"};
+	static const char* const kSections[] = {"general", "database", "steam", "log", "server", "userlevels", "scores", "network"};
 	for (const auto& [k, v] : root) {
 		bool known = false;
 		for (const char* s : kSections) {
@@ -231,6 +247,12 @@ bool loadConfig(const std::string& path, Config& config, std::string& error)
 	scores.integer("replay_interval", config.scores.replayInterval, -1, 86400 * 7);
 	scores.integer("replay_retry_interval", config.scores.replayRetryInterval, -1, 86400 * 365);
 	scores.finish();
+
+	Section network(table("network"), "network", error);
+	network.seconds("rate_window", config.network.rateWindow, 10, 86400);
+	network.seconds("report_refresh", config.network.reportRefresh, 0.1, 3600);
+	network.boolean("color", config.network.color);
+	network.finish();
 
 	if (!error.empty()) {
 		error = path + ": " + error;

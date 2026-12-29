@@ -72,3 +72,8 @@ campaign_interval = 20       # get_scores of the campaign's boards, round and ro
 userlevel_interval = 10      # get_scores of the userlevels, round and round
 replay_interval = 5          # get_replay, up to the highest replay id known
 replay_retry_interval = 86400  # a replay that failed every try is asked for again after this (-1 never)
+
+[network]
+rate_window = 300            # seconds the network report's rates are over
+report_refresh = 1           # seconds between the network report's redraws
+color = true                 # colors in the network report, where the terminal shows them

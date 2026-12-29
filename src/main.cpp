@@ -5,6 +5,7 @@
 //   apipp [--config FILE] seed levels [--fixture FILE]
 //   apipp [--config FILE] seed userlevels [--restart] [--mode solo|coop|race]
 //   apipp [--config FILE] blacklist --id N [--reason TEXT]
+//   apipp [--config FILE] export FILE [--force] | import FILE
 //   apipp version
 //   apipp fixture build --levels DIR --out FILE
 // The config defaults to apipp.toml in the working directory (docs/config.md).
@@ -75,7 +76,7 @@ Args parseArgs(int argc, char** argv, int from)
 {
 	// Options without a value.
 	static const char* const kFlags[] = {"--debug-curl", "--login", "--no-app-id", "--no-steam-id", "--restart",
-		"--version", "--help", "--no-simulate", "--redo", "--remove", "--daemon"};
+		"--version", "--help", "--no-simulate", "--redo", "--remove", "--daemon", "--force"};
 	Args a;
 	for (int i = from; i < argc; i++) {
 		const std::string arg = argv[i];
@@ -749,7 +750,7 @@ const char* const kUsage =
 	"usage: apipp [--config FILE] COMMAND\n"
 	"\n"
 	"  start [--daemon]              keep the database up to date from the server, with a prompt\n"
-	"                                (help, quit); --daemon: in the background instead\n"
+	"                                (help, network, quit); --daemon: in the background instead\n"
 	"  init                          create the database and its tables\n"
 	"  upgrade                       take the database's schema to this version's\n"
 	"  seed levels [--fixture FILE]  the official levels, episodes and stories (and their maps)\n"
@@ -767,6 +768,8 @@ const char* const kUsage =
 	"  scores refresh [--board B [--id N]]\n"
 	"                                recompute the bests, ranks and score counts\n"
 	"                                (B: level, episode, story or userlevel)\n"
+	"  export FILE [--force]         the whole database to a dump file (docs/dump.md)\n"
+	"  import FILE                   a dump into the database: adds what it lacks, keeps what it has\n"
 	"  version                       the version, build and libraries\n"
 	"  fixture build --levels DIR --out FILE\n"
 	"                                make the levels fixture from the game's NPP/Levels\n"
@@ -864,6 +867,13 @@ int serviceCommand(const std::string& command, const Args& a)
 			: app::seedScores(config, a.get("fixture"));
 	} else if (command == "seed") {
 		std::fprintf(stderr, "apipp: seed levels, players, scores or userlevels\n");
+	} else if (command == "export" || command == "import") {
+		if (a.positional.size() != 2) {
+			std::fprintf(stderr, "apipp: %s FILE%s\n", command.c_str(), command == "export" ? " [--force]" : "");
+			return 2;
+		}
+		rc = command == "export" ? app::exportDatabase(config, a.positional[1], a.has("force"))
+			: app::importDatabase(config, a.positional[1]);
 	} else if (command == "blacklist") {
 		char* end = nullptr;
 		const std::string id = a.get("id");
@@ -881,7 +891,7 @@ int serviceCommand(const std::string& command, const Args& a)
 		}
 		rc = what == "players" ? app::buildPlayersFixture(config, a.get("source-db"), a.get("out"))
 			: app::buildScoresFixture(config, a.get("source-db"), a.get("out"));
-	} else if (command == "scores") {
+	} else if (command == "scores" || command == "export" || command == "import") {
 		const std::string sub = a.positional.size() >= 2 ? a.positional[1] : std::string();
 		int64_t id = -1;
 		int64_t to = -1;
@@ -926,7 +936,7 @@ int main(int argc, char** argv)
 		return app::printVersion();
 	}
 	if (command == "start" || command == "init" || command == "upgrade" || command == "seed" || command == "blacklist" ||
-		command == "scores") {
+		command == "scores" || command == "export" || command == "import") {
 		return serviceCommand(command, all);
 	}
 	if (command == "fixture" && all.positional.size() >= 2 && all.positional[1] != "build") {

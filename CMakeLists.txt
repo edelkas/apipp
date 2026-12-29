@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(apipp VERSION 0.5.1 LANGUAGES CXX)
+project(apipp VERSION 0.6.0 LANGUAGES CXX)
 
 # API++: a third-party API server for N++. One executable, `apipp`.
 #
@@ -105,7 +105,12 @@ file(GLOB_RECURSE NPP_SOURCES CONFIGURE_DEPENDS npp/*.cpp)
 list(FILTER NPP_SOURCES EXCLUDE REGEX "/third_party/tinyxml/(tinyxml|tinyxmlparser|tinyxmlerror|tinystr)\\.cpp$")
 add_library(npp STATIC ${NPP_SOURCES}
     src/gameside/platform.cpp
-    src/gameside/steam_api.cpp)
+    src/gameside/steam_api.cpp
+    src/gameside/traffic.cpp)
+# The requests counted (src/gameside/traffic.h): the game's one call of
+# curl_easy_perform goes to our wrapper, the source unchanged.
+set_property(SOURCE npp/net/SteamHTMLInterface.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    curl_easy_perform=apipp_curl_easy_perform)
 # The game's headers first: its curl headers before any other curl's.
 target_include_directories(npp BEFORE PUBLIC npp npp/third_party/curl/include)
 target_include_directories(npp PUBLIC src)
@@ -121,6 +126,7 @@ endif()
 # classes GCC calls non-standard-layout).
 set_source_files_properties(src/gameside/platform.cpp src/gameside/steam_api.cpp PROPERTIES
     COMPILE_OPTIONS "${APIPP_GAME_WARNINGS}")
+set_source_files_properties(src/gameside/traffic.cpp PROPERTIES COMPILE_OPTIONS "${APIPP_WARNINGS}")
 
 # The levels fixture (data/levels.bin, `apipp fixture build`), built in.
 set(APIPP_FIXTURE ${CMAKE_CURRENT_SOURCE_DIR}/data/levels.bin)
@@ -148,15 +154,19 @@ string(REGEX REPLACE "^Source commit: *" "" APIPP_NPP_COMMIT "${APIPP_SYNC_LINE}
 add_library(apipp_core STATIC
     src/app/archive_commands.cpp
     src/app/commands.cpp
+    src/app/dump_commands.cpp
     src/app/score_commands.cpp
     src/app/start_command.cpp
     src/app/config.cpp
     src/app/log.cpp
+    src/app/network_report.cpp
     src/app/steam_account.cpp
     src/db/connection.cpp
     src/db/players.cpp
     src/db/schema.cpp
+    src/db/traffic.cpp
     src/db/userlevels.cpp
+    src/dump/dump.cpp
     src/fixtures/fixtures.cpp
     src/levels/fixture.cpp
     src/levels/fixture_build.cpp
@@ -170,6 +180,7 @@ add_library(apipp_core STATIC
     src/util/daemon.cpp
     src/util/process.cpp
     src/util/progress.cpp
+    src/util/terminal.cpp
     src/util/utf8.cpp
     ${APIPP_FIXTURE_CPP}
     ${APIPP_BUILD_TIME_CPP})

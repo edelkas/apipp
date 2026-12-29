@@ -68,6 +68,13 @@ struct Config {
 		int replayInterval = 5;         // between get_replay requests, up to the highest replay id known
 		int replayRetryInterval = 86400; // before a failed replay (every try) is asked for again; -1 never
 	} scores;
+
+	// The server figures (docs/pipeline.md, the network report).
+	struct Network {
+		double rateWindow = 300;        // seconds the rates are over
+		double reportRefresh = 1;       // seconds between the report's refreshes
+		bool color = true;              // ANSI colors in the report, where the terminal shows them
+	} network;
 };
 
 // Reads `path` into `config` (keys missing from the file keep their

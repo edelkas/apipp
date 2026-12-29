@@ -71,6 +71,15 @@ int buildScoresFixture(const Config& config, const std::string& sourceDb, const 
 // --daemon (no prompt; a signal stops it).
 int startPipeline(const Config& config, bool background);
 
+// export: the whole database to a dump file (docs/dump.md); an existing
+// file only with force.
+int exportDatabase(const Config& config, const std::string& path, bool force);
+
+// import: a dump into the database: what it lacks is added, what it has is
+// kept (a stored name prevails; a missing server score is filled in); the
+// changed boards re-ranked. Refused while `start` runs on the database.
+int importDatabase(const Config& config, const std::string& path);
+
 // version: the version, build and libraries.
 int printVersion();
 

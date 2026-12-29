@@ -4,6 +4,7 @@
 #include <iostream>
 
 #include "app/log.h"
+#include "gameside/traffic.h"
 #include "steam/session.h"
 #include "util/files.h"
 
@@ -155,6 +156,18 @@ void startGameside(const Config& config, SteamAccount& account)
 	settings.endpoint = config.server.endpoint;
 	settings.timeoutSeconds = config.server.timeout;
 	settings.paths = config.server.paths;
+	gameside::setTrafficWindow(config.network.rateWindow);
+	// Every request in the debug log: the path and query without the server
+	// and the ticket (steam_auth), then what came of it.
+	gameside::setRequestObserver([](const gameside::RequestRecord& r) {
+		if (r.curlCode != 0) {
+			APIPP_LOG_DEBUG("server: %s: no answer (curl error %d), %llu B out, %.0f ms", r.query.c_str(), r.curlCode,
+				static_cast<unsigned long long>(r.bytesOut), r.seconds * 1000);
+		} else {
+			APIPP_LOG_DEBUG("server: %s: HTTP %ld, %llu B in, %llu B out, %.0f ms", r.query.c_str(), r.httpCode,
+				static_cast<unsigned long long>(r.bytesIn), static_cast<unsigned long long>(r.bytesOut), r.seconds * 1000);
+		}
+	});
 	gameside::init(settings);
 }
 

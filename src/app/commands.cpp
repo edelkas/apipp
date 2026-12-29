@@ -12,6 +12,7 @@
 #include "app/log.h"
 #include "app/steam_account.h"
 #include "db/connection.h"
+#include "db/traffic.h"
 #include "db/schema.h"
 #include "db/players.h"
 #include "db/userlevels.h"
@@ -351,6 +352,11 @@ int seedUserlevels(const Config& config, bool restart, int onlyMode)
 	}
 	stopGameside();
 	account.stop();
+	try {
+		db::saveTraffic(c);
+	} catch (const db::Error& e) {
+		APIPP_LOG_WARNING("seed userlevels: the server figures were not saved: %s", e.what());
+	}
 	if (rc == 0) {
 		try {
 			std::printf("userlevels: %s in the database\n", thousands(std::stoull(c.scalar("SELECT COUNT(*) FROM userlevels")))

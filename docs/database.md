@@ -39,7 +39,7 @@ Keys so far:
 
 | Key | Value |
 |---|---|
-| `schema_version` | `4` |
+| `schema_version` | `5` |
 | `created_at` | when `init` made the tables |
 | `upgraded_at_<version>` | when `upgrade` reached that version |
 | `levels_seeded_at` | when `seed levels` last ran |
@@ -54,6 +54,11 @@ Keys so far:
 | `pipeline_campaign_next` | the next campaign board it reads, as `level 12`, `episode 3` or `story 0` |
 | `pipeline_userlevel_next` | the next userlevel board: the lowest userlevel id from this one up |
 | `pipeline_replays_<type>_next` | the next replay id it asks for, for `level` (and userlevels), `episode` and `story` |
+| `server_requests_<kind>` | requests to the server over the database's life, by kind: `query_levels`, `get_scores`, `get_replay`, `login`, `other` (docs/pipeline.md, the server figures) |
+| `server_failed`, `server_bytes_in`, `server_bytes_out`, `server_request_ms` | failed requests (no answer, or not HTTP 200), bytes received and sent (HTTP headers and bodies), the requests' time in ms |
+| `server_traffic_since` | when the first figures were saved (UTC) |
+| `last_import_at`, `last_import_source` | when `import` last ran, and the dump's database, date and schema (docs/dump.md) |
+| `import_unfinished` | the dump of an import that did not finish (removed when one does) |
 
 Each `pipeline_` cursor is saved once the answers before it are stored
 ([pipeline.md](pipeline.md)).

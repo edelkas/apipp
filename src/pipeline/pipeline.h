@@ -12,12 +12,39 @@
 // task's cursor saved in metadata, so a restart resumes where the stored
 // work ends. When the queue is empty it simulates runs left unsimulated.
 
+#include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "app/config.h"
+#include "gameside/traffic.h"
 
 namespace pipeline {
+
+// A request the fetcher is expected to make (Pipeline::upcoming).
+struct Upcoming {
+	double at = 0;      // Unix time, estimated
+	std::string task;   // the scheduler's name: "replays", "newest solo"
+	std::string name;   // "get_replay"
+	std::string params; // gameside::describeRequest's form: "level 5954626"
+};
+
+// How the pipeline stands (Pipeline::status).
+struct Status {
+	double runningFor = 0;     // seconds since start
+	std::string inFlight;      // the task whose request is out ("" none)
+	double inFlightFor = 0;    // seconds
+	double pausedFor = 0;      // seconds left of a pause after failures (0: none)
+	size_t queued = 0;         // answers waiting to be stored
+	uint64_t requests = 0;     // since start
+	uint64_t failures = 0;
+	uint64_t skipped = 0;      // items passed over
+	uint64_t replaysFailed = 0; // noted in failed_replays
+	uint64_t replayNext[3] = {0, 0, 0};
+	int64_t replayMax[3] = {-1, -1, -1};
+};
 
 class Pipeline {
 public:
@@ -42,6 +69,13 @@ public:
 	std::string failure() const;
 	// What it did since start, in a few lines.
 	std::string summary() const;
+	// The next n requests, estimated: the scheduler run forward from the
+	// fetcher's latest state, each request taking the recent average.
+	std::vector<Upcoming> upcoming(size_t n) const;
+	Status status() const;
+	// The server figures over the database's life (saved, and counted since
+	// the last save), and since when ("" for never).
+	gameside::TrafficTotals lifetimeTraffic(std::string& since) const;
 
 private:
 	struct Impl;

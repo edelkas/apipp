@@ -3,6 +3,7 @@
 
 #include "commands.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -13,6 +14,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -23,9 +25,12 @@
 #endif
 
 #include "app/log.h"
+#include "app/network_report.h"
 #include "app/steam_account.h"
 #include "pipeline/pipeline.h"
+#include "gameside/traffic.h"
 #include "util/daemon.h"
+#include "util/terminal.h"
 
 namespace app {
 
@@ -61,8 +66,9 @@ void installStopHandlers()
 
 const char* const kHelp =
 	"Commands:\n"
-	"  help  this list\n"
-	"  quit  stop (Ctrl+C too): the request in flight ends, and what was fetched is stored\n";
+	"  help     this list\n"
+	"  network  the server figures, the latest requests and the next ones, live (any key: back)\n"
+	"  quit     stop (Ctrl+C too): the request in flight ends, and what was fetched is stored\n";
 
 // The lines typed at the prompt, read on a thread of their own. Not through
 // stdio: a read blocked in std::getline holds stdin's lock, and exit()
@@ -74,7 +80,19 @@ struct Input {
 	std::deque<std::string> lines;
 	bool closed = false;
 	std::atomic<bool> done{false}; // the prompt is over: the reader ends (POSIX)
+	// Keys, not lines: while the report runs, any input counts as a key.
+	std::atomic<bool> keyMode{false};
+	unsigned keys = 0; // (under lock)
 };
+
+void pressed(const std::shared_ptr<Input>& input)
+{
+	{
+		std::lock_guard<std::mutex> guard(input->lock);
+		input->keys++;
+	}
+	input->changed.notify_all();
+}
 
 // Reads the standard input into `input` until it closes (or, on POSIX,
 // until input->done).
@@ -82,6 +100,10 @@ void readInput(const std::shared_ptr<Input>& input)
 {
 	std::string pending;
 	auto deliver = [&](const char* data, size_t n) {
+		if (input->keyMode) {
+			pressed(input);
+			return;
+		}
 		pending.append(data, n);
 		size_t end;
 		bool any = false;
@@ -99,7 +121,49 @@ void readInput(const std::shared_ptr<Input>& input)
 #ifdef _WIN32
 	// (A ReadFile still blocked when apipp ends does not hold it up.)
 	const HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+	DWORD consoleMode = 0;
+	const bool console = GetConsoleMode(in, &consoleMode) != 0;
 	for (;;) {
+		if (console) {
+			// The console's events are looked at first, so that a line read
+			// is only begun when a key that types is waiting: the report can
+			// then switch the console to keys without a read left pending.
+			if (WaitForSingleObject(in, 250) != WAIT_OBJECT_0) {
+				continue;
+			}
+			INPUT_RECORD events[32];
+			DWORD count = 0;
+			if (input->keyMode) {
+				if (!ReadConsoleInputW(in, events, 32, &count)) {
+					break;
+				}
+				for (DWORD i = 0; i < count; i++) {
+					const KEY_EVENT_RECORD& k = events[i].Event.KeyEvent;
+					const WORD vk = k.wVirtualKeyCode;
+					if (events[i].EventType == KEY_EVENT && k.bKeyDown && vk != VK_SHIFT && vk != VK_CONTROL &&
+						vk != VK_MENU && vk != VK_CAPITAL && vk != VK_LWIN && vk != VK_RWIN) {
+						pressed(input);
+					}
+				}
+				continue;
+			}
+			if (!PeekConsoleInputW(in, events, 32, &count)) {
+				break;
+			}
+			bool typing = false;
+			for (DWORD i = 0; i < count; i++) {
+				const KEY_EVENT_RECORD& k = events[i].Event.KeyEvent;
+				typing = typing || (events[i].EventType == KEY_EVENT && k.bKeyDown && k.uChar.UnicodeChar != 0);
+			}
+			if (!typing) {
+				if (count == 0) {
+					Sleep(10);
+				} else {
+					ReadConsoleInputW(in, events, count, &count); // (key-ups, focus, mouse: dropped)
+				}
+				continue;
+			}
+		}
 		DWORD n = 0;
 		if (!ReadFile(in, buffer, sizeof buffer, &n, nullptr)) {
 			if (GetLastError() == ERROR_OPERATION_ABORTED) {
@@ -160,8 +224,82 @@ void prompt()
 	std::fflush(stdout);
 }
 
+// The network report, redrawn in place every [network] report_refresh
+// seconds until a key (any input), Ctrl+C or the pipeline stopping. Where
+// stdout is no terminal that shows ANSI escapes, printed once.
+void showNetwork(const pipeline::Pipeline& p, const Config& config, const std::shared_ptr<Input>& input)
+{
+	auto figures = [&] {
+		NetworkFigures f;
+		f.now = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+		f.lifetime = p.lifetimeTraffic(f.lifetimeSince);
+		f.session = gameside::sessionTraffic();
+		f.sessionStartedAt = gameside::sessionStartedAt();
+		f.window = gameside::windowTraffic(f.windowCovered);
+		f.windowSeconds = config.network.rateWindow;
+		f.recent = gameside::recentRequests(5);
+		f.next = p.upcoming(5);
+		f.status = p.status();
+		f.refresh = config.network.reportRefresh;
+		return f;
+	};
+	if (!util::enableAnsi()) {
+		NetworkFigures once = figures();
+		once.live = false;
+		for (const std::string& line : networkReport(once, false, 1000)) {
+			std::printf("%s\n", line.c_str());
+		}
+		return;
+	}
+	{
+		std::lock_guard<std::mutex> guard(input->lock);
+		input->keys = 0;
+	}
+	input->keyMode = true;
+	util::RawInput raw;
+	log::pauseConsole(true); // (log lines would break the redraw; the file still has them)
+	std::printf("\x1b[?25l");  // the cursor hidden
+	size_t drawn = 0;
+	auto over = [&] {
+		return input->keys > 0 || !input->lines.empty() || input->closed || stopRequested || !p.running();
+	};
+	for (bool done = false; !done;) {
+		std::vector<std::string> lines = networkReport(figures(), config.network.color, util::terminalColumns());
+		const size_t rows = static_cast<size_t>(std::max(3, util::terminalRows() - 1));
+		if (lines.size() > rows) {
+			lines.resize(rows);
+		}
+		std::string out;
+		if (drawn > 0) {
+			out += "\r\x1b[" + std::to_string(drawn) + "A"; // back to the report's first line
+		}
+		out += "\x1b[J";
+		for (const std::string& line : lines) {
+			out += line + "\n";
+		}
+		std::fwrite(out.data(), 1, out.size(), stdout);
+		std::fflush(stdout);
+		drawn = lines.size();
+		// Until the next redraw, in short waits (Ctrl+C notifies nobody).
+		const auto until = std::chrono::steady_clock::now() +
+			std::chrono::milliseconds(static_cast<long long>(config.network.reportRefresh * 1000));
+		std::unique_lock<std::mutex> guard(input->lock);
+		while (!(done = over()) && std::chrono::steady_clock::now() < until) {
+			input->changed.wait_for(guard, std::chrono::milliseconds(100));
+		}
+	}
+	input->keyMode = false;
+	{
+		std::lock_guard<std::mutex> guard(input->lock);
+		input->keys = 0;
+	}
+	std::printf("\x1b[?25h");
+	std::fflush(stdout);
+	log::pauseConsole(false);
+}
+
 // The prompt, until quit, Ctrl+C, or the pipeline stopping by itself.
-void runPrompt(const pipeline::Pipeline& p)
+void runPrompt(const pipeline::Pipeline& p, const Config& config)
 {
 	auto input = std::make_shared<Input>();
 	std::thread reader([input] { readInput(input); });
@@ -205,6 +343,8 @@ void runPrompt(const pipeline::Pipeline& p)
 			}
 			if (command == "help") {
 				std::printf("%s", kHelp);
+			} else if (command == "network") {
+				showNetwork(p, config, input);
 			} else if (!command.empty()) {
 				std::printf("Unknown command \"%s\": type help for the list.\n", command.c_str());
 			}
@@ -254,7 +394,7 @@ int startPipeline(const Config& config, bool background)
 	} else {
 		std::printf("API++ %s keeps the database %s up to date:\n%s\nType help for the commands.\n", APIPP_VERSION,
 			config.database.database.c_str(), plan.c_str());
-		runPrompt(p);
+		runPrompt(p, config);
 		std::printf("Stopping: the request in flight ends, then what was fetched is stored...\n");
 	}
 	p.stop();

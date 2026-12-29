@@ -6,6 +6,7 @@ the work goes on in the background:
 | Command | |
 |---|---|
 | `help` | the commands |
+| `network` | the server figures, the latest requests and the next ones, redrawn in place ([below](#the-network-report)); any key returns to the prompt |
 | `quit` (or Ctrl+C) | stop: the request in flight ends, what was fetched is stored, the cursors are saved |
 
 `apipp start --daemon` starts the same work in a background process and
@@ -143,6 +144,87 @@ passed over; a summary every 10 minutes. DEBUG adds one line per request
 (its time, and how late it started) and per archived replay. Names never
 appear in the log.
 
+DEBUG also has every request sent to the server, from any command, as the
+game's request code sent it, without the server's address and the ticket
+(`steam_auth`):
+
+```
+server: get_replay?app_id=230270&steam_id=…&replay_id=5954713&qt=0: HTTP 200, 153 B in, 655 B out, 115 ms
+```
+
+## The server figures
+
+Every request is counted where the game's code makes it (its call of
+libcurl's `curl_easy_perform` goes through a counter, src/gameside/traffic.h):
+by kind (`query_levels`, `get_scores`, `get_replay`, `login`, other), the
+failures (no answer, or an HTTP status other than 200), the bytes each way
+(HTTP headers and bodies, as curl counts them; TLS and TCP overhead are not
+included) and the time the requests took. Three sets of figures:
+
+- **the database's**, over its life, in `metadata` (`server_requests_<kind>`,
+  `server_failed`, `server_bytes_in`, `server_bytes_out`,
+  `server_request_ms`, `server_traffic_since`). `start` adds its figures once
+  a minute and when it stops; the other commands that make requests
+  (`seed userlevels`, `scores fetch`) when they end. A save that fails is
+  tried again at the next. `scores status` shows them. The `game` and `get`
+  testing tools use no database and are not counted;
+- **the session's**, since the process started;
+- **the window's**, over the last `[network] rate_window` seconds (300),
+  for the rates.
+
+## The network report
+
+`network` at the prompt shows:
+
+```
+Server requests       database       session    per second (last 5 min)
+  get_scores                35             6         0.430
+  get_replay                77            11         0.788
+  query_levels              21             6         0.430
+  total                    133            23          1.65
+  failed                     0             0             0
+  received             10.3 MB       3.09 MB      221 kB/s
+  sent                 87.0 kB       15.0 kB     1.08 kB/s
+  request time         0.149 s       0.186 s       0.186 s
+  waiting                                31%           31%  of the time on the server
+
+Since 2026-12-29 00:43:25 UTC (database); 14 s (session, from 2026-12-29 01:17:13 UTC)
+Pipeline: idle; 0 answers to store
+Replays next: level 5,954,726 of 5,960,940, episode caught up at 7,028,228, story caught up at 680,960
+
+Last requests  (UTC)
+  01:17:24.2  get_scores      level 23658                 200     559 B   105 ms
+  01:17:24.4  get_replay      level 5954722               200     328 B   104 ms
+  ...
+Next requests  (estimated)
+  01:17:28.1  get_replay      level 5954726               in 0.8 s  replays
+  01:17:29.1  get_scores      level 854                   in 1.8 s  campaign boards
+  ...
+```
+
+- The columns: the database's figures (saved, and counted since the last
+  save), the session's, and the rates over the window (or the session,
+  while it is younger than the window). `login` and `other` appear once
+  they happened.
+- **Request time** is the average; **waiting** the share of the time a
+  request was out.
+- **Pipeline**: the request out (and for how long), a pause after failures,
+  the answers waiting to be stored, items passed over.
+- **Last requests**: when each started, its brief form (`level 12`, `episode
+  3 qt=1`, `story 99` for get_replay's types, `coop page 4`; parameters at
+  their usual values left out), the HTTP status, the bytes received, the
+  time.
+- **Next requests** is an estimate: the scheduler run forward from the
+  fetcher's state, each request taking the recent average. A replay id
+  shown may turn out archived already (it is then passed over), and a due
+  retry of a failed replay shows as one.
+
+On a terminal that shows ANSI escapes it is redrawn in place every
+`[network] report_refresh` seconds (1), in color unless `[network] color =
+false`, until a key is pressed (while it runs, console log lines are held
+back: the log file has them). Elsewhere (stdout a pipe or a file) it is
+printed once.
+
 ## Checked (2026-12-28, the live server, the test database)
 
 - **3 minutes, short intervals** (replays every 1 s, boards every 5 s,
@@ -189,3 +271,12 @@ appear in the log.
   statement's duplicate-key path was run by hand (counts add up). A real
   failure that exhausts the retries was not provoked live (the server did
   not fail); the pass-over rule itself is unit-tested.
+- **The network report and the figures** (0.6.0): on Linux in a
+  pseudo-terminal (`script`), redrawn in place each second (6 frames in
+  5.5 s) until a key, then the prompt again; on Windows with stdout a pipe,
+  printed once. Every request in the debug log (109 in 75 s, none with
+  `steam_auth`); the figures in `metadata` after a minute, matching the
+  requests made. The forecast of five requests matched the log: the same
+  requests in the same order, each starting within 0.1 s of its estimate.
+  Not checked: the redraw and the key in a real Windows console (only a
+  pipe could be driven here).

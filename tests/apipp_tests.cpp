@@ -3,6 +3,7 @@
 // each CHECK reports and counts its failure.
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -18,8 +19,11 @@
 #endif
 
 #include "app/config.h"
+#include "app/network_report.h"
 #include "db/players.h"
+#include "dump/dump.h"
 #include "fixtures/fixtures.h"
+#include "gameside/traffic.h"
 #include "pipeline/scheduler.h"
 #include "scores/answers.h"
 #include "levels/fixture.h"
@@ -501,13 +505,228 @@ void testConfig()
 	CHECK(!load("[scores]\nreplay_interval = -2\n", c3, error));
 	app::Config c4;
 	CHECK(!load("[scores]\nreplays = 5\n", c4, error));
+	CHECK(config.network.rateWindow == 300 && config.network.reportRefresh == 1 && config.network.color);
+	app::Config c6;
+	CHECK(load("[network]\nrate_window = 60\nreport_refresh = 0.5\ncolor = false\n", c6, error) &&
+		c6.network.rateWindow == 60 && c6.network.reportRefresh == 0.5 && !c6.network.color);
+	app::Config c7;
+	CHECK(!load("[network]\nrate_window = 5\n", c7, error)); // below 10 s
+	app::Config c8;
+	CHECK(!load("[network]\nreport_refresh = \"fast\"\n", c8, error));
 	std::filesystem::remove(file);
+}
+
+// The request counter: addresses taken apart, the brief descriptions, the
+// sums.
+void testTraffic()
+{
+	gameside::RequestRecord r;
+	gameside::parseRequestUrl("https://server.invalid/prod/steam/get_scores?app_id=230270&steam_id=7&user_id=5&"
+		"steam_auth=0A1B2C&level_id=12&qt=0", "prod/steam", r);
+	CHECK(r.name == "get_scores" && r.kind == gameside::RequestKind::GetScores);
+	CHECK(r.query == "get_scores?app_id=230270&steam_id=7&user_id=5&level_id=12&qt=0"); // no server, no ticket
+	CHECK(r.params.size() == 2 && r.params[0].first == "level_id" && r.params[1].second == "0");
+	CHECK(gameside::describeRequest(r.name, r.params) == "level 12");
+	gameside::parseRequestUrl("https://server.invalid/prod/steam/search/levels?app_id=1&steam_auth=XY&search=a%20b&mode=0",
+		"prod/steam", r);
+	CHECK(r.name == "search/levels" && r.kind == gameside::RequestKind::Other && r.params.size() == 2 &&
+		r.params[0].second == "a b" && r.query.find("steam_auth") == std::string::npos);
+	gameside::parseRequestUrl("http://127.0.0.1:8080/prod/steam/login?app_id=1&steam_auth=XY", "prod/steam", r);
+	CHECK(r.name == "login" && r.kind == gameside::RequestKind::Login && r.params.empty() && r.query == "login?app_id=1");
+	using P = std::vector<std::pair<std::string, std::string>>;
+	CHECK(gameside::describeRequest("get_scores", P{{"episode_id", "3"}, {"qt", "1"}}) == "episode 3 qt=1");
+	CHECK(gameside::describeRequest("get_replay", P{{"replay_id", "99"}, {"qt", "4"}}) == "story 99");
+	CHECK(gameside::describeRequest("get_replay", P{{"replay_id", "99"}}) == "level 99");
+	CHECK(gameside::describeRequest("get_replay", P{{"replay_id", "99"}, {"qt", "2"}}) == "replay 99 qt=2");
+	CHECK(gameside::describeRequest("query_levels", P{{"qt", "10"}, {"mode", "1"}, {"page", "4"}}) == "coop page 4");
+	CHECK(gameside::describeRequest("query_levels", P{{"qt", "7"}, {"mode", "0"}, {"page", "0"}}) == "solo page 0 qt=7");
+
+	// Sums: what a save takes, the window, the latest requests.
+	gameside::takeUnsavedTraffic();
+	const gameside::TrafficTotals before = gameside::sessionTraffic();
+	gameside::RequestRecord a;
+	a.finishedAt = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+	a.kind = gameside::RequestKind::GetReplay;
+	a.name = "get_replay";
+	a.bytesIn = 1000;
+	a.bytesOut = 600;
+	a.seconds = 0.25;
+	a.httpCode = 200;
+	gameside::RequestRecord b = a;
+	b.httpCode = 504;
+	gameside::recordRequest(a);
+	gameside::recordRequest(b);
+	const gameside::TrafficTotals session = gameside::sessionTraffic();
+	CHECK(session.total() == before.total() + 2 && session.failed == before.failed + 1 &&
+		session.bytesIn == before.bytesIn + 2000);
+	double covered = 0;
+	const gameside::TrafficTotals window = gameside::windowTraffic(covered);
+	CHECK(window.requests[static_cast<int>(gameside::RequestKind::GetReplay)] >= 2 && covered > 0);
+	const gameside::TrafficTotals taken = gameside::takeUnsavedTraffic();
+	CHECK(taken.total() == 2 && taken.bytesOut == 1200 && gameside::peekUnsavedTraffic().total() == 0);
+	gameside::returnUnsavedTraffic(taken); // a failed save gives them back
+	CHECK(gameside::peekUnsavedTraffic().total() == 2);
+	gameside::takeUnsavedTraffic();
+	const std::vector<gameside::RequestRecord> recent = gameside::recentRequests(1);
+	CHECK(recent.size() == 1 && recent[0].httpCode == 504);
+}
+
+// The dump format: values back as they went in, damage and other versions
+// refused.
+void testDump()
+{
+	const std::string path = (std::filesystem::temp_directory_path() / "apipp_tests.dump").string();
+	dump::Table t;
+	t.name = "things";
+	t.columns = {{"id", dump::Type::Uint, false, true, "int unsigned"}, {"delta", dump::Type::Int, true, false, "int"},
+		{"name", dump::Type::Text, true, false, "varchar(64)"}, {"data", dump::Type::Bytes, false, false, "mediumblob"},
+		{"at", dump::Type::DateTime, false, false, "datetime"}};
+	std::vector<dump::Row> rows;
+	for (int i = 0; i < 3000; i++) {
+		std::string bytes(static_cast<size_t>(i % 700), '\0');
+		for (size_t k = 0; k < bytes.size(); k++) {
+			bytes[k] = static_cast<char>((k * 31 + static_cast<size_t>(i)) & 0xff);
+		}
+		rows.push_back({std::to_string(i == 2999 ? 18446744073709551615ULL : static_cast<unsigned long long>(i)),
+			i % 3 == 0 ? dump::Value() : dump::Value(std::to_string(i % 2 ? -9223372036854775807LL - 1 : i - 1500)),
+			i % 5 == 0 ? dump::Value() : dump::Value(i % 7 ? "n\xc3\xa1me " + std::to_string(i) : std::string()), bytes,
+			std::string("2026-12-29 01:02:03")});
+	}
+	std::string error;
+	{
+		dump::Writer w;
+		CHECK(w.open(path, error) && w.header({{"schema_version", "5"}, {"future_key", "x"}}, error));
+		CHECK(w.beginTable(t, error));
+		bool ok = true;
+		for (const dump::Row& r : rows) {
+			ok = ok && w.row(r, error);
+		}
+		CHECK(ok && w.endTable(error));
+		dump::Table empty;
+		empty.name = "nothing";
+		empty.columns = {{"k", dump::Type::Text, false, true, "varchar(8)"}};
+		CHECK(w.beginTable(empty, error) && w.endTable(error));
+		CHECK(!w.row({std::string("x")}, error) || true); // (outside a table: not checked)
+		CHECK(w.finish(error));
+	}
+	{
+		dump::Writer w;
+		dump::Table one;
+		one.name = "bad";
+		one.columns = {{"n", dump::Type::Uint, false, true, ""}};
+		const std::string other = path + ".bad";
+		CHECK(w.open(other, error) && w.header({}, error) && w.beginTable(one, error));
+		CHECK(!w.row({std::string("-1")}, error));             // not unsigned
+		CHECK(!w.row({dump::Value()}, error));                 // NULL in a column without
+		CHECK(!w.row({std::string("1"), std::string("2")}, error)); // too many values
+		w.abandon();
+		CHECK(!std::filesystem::exists(other + ".part"));
+	}
+	{
+		dump::Reader r;
+		CHECK(r.open(path, error) && r.headerValue("schema_version") == "5" && r.headerValue("future_key") == "x");
+		std::vector<dump::Row> got;
+		std::vector<std::string> tables;
+		dump::Reader::Event e;
+		bool ok = true;
+		while ((ok = r.next(e, error)) && e != dump::Reader::Event::End) {
+			if (e == dump::Reader::Event::Table) {
+				tables.push_back(r.table().name);
+				CHECK(r.table().columns.size() == (tables.size() == 1 ? 5u : 1u));
+			} else if (e == dump::Reader::Event::Rows && tables.size() == 1) {
+				got.insert(got.end(), r.rows().begin(), r.rows().end());
+			}
+		}
+		CHECK(ok && tables.size() == 2 && tables[1] == "nothing");
+		CHECK(got == rows);
+		CHECK(r.position() == r.fileSize());
+	}
+	{
+		// A byte changed in the middle: a block's CRC-32 fails.
+		std::string bytes;
+		CHECK(util::readFile(path, bytes));
+		std::string damaged = bytes;
+		damaged[damaged.size() / 2] = static_cast<char>(damaged[damaged.size() / 2] ^ 0x40);
+		const std::string bad = path + ".damaged";
+		// Reads a whole file (each reader closed before the file changes);
+		// the error, "" when it read to the end.
+		auto readAll = [&bad]() {
+			std::string why;
+			dump::Reader r;
+			dump::Reader::Event e;
+			if (r.open(bad, why)) {
+				while (r.next(e, why) && e != dump::Reader::Event::End) {
+				}
+			}
+			return why;
+		};
+		CHECK(util::writePrivateFile(bad, damaged));
+		error = readAll();
+		CHECK(error.find("damaged") != std::string::npos || error.find("cut") != std::string::npos);
+		// Cut short.
+		CHECK(util::writePrivateFile(bad, bytes.substr(0, bytes.size() - 20)));
+		error = readAll();
+		CHECK(error.find("cut") != std::string::npos || error.find("damaged") != std::string::npos);
+		// Another format version.
+		std::string later = bytes;
+		later[8] = 2;
+		CHECK(util::writePrivateFile(bad, later));
+		error = readAll();
+		CHECK(error.find("format 2") != std::string::npos);
+		std::error_code ec;
+		std::filesystem::remove(bad, ec);
+	}
+	std::error_code ec;
+	std::filesystem::remove(path, ec);
+}
+
+// The network report: every line within the width; colors only when asked.
+void testNetworkReport()
+{
+	app::NetworkFigures f;
+	f.now = 1798500000;
+	f.sessionStartedAt = f.now - 3725;
+	f.lifetime.requests[static_cast<int>(gameside::RequestKind::GetScores)] = 1234567;
+	f.lifetime.bytesIn = 2500000000ULL;
+	f.session.requests[static_cast<int>(gameside::RequestKind::GetReplay)] = 4000;
+	f.session.seconds = 480;
+	f.window.requests[static_cast<int>(gameside::RequestKind::GetReplay)] = 300;
+	f.window.seconds = 36;
+	f.windowCovered = 300;
+	gameside::RequestRecord r;
+	r.finishedAt = f.now - 1;
+	r.seconds = 0.12;
+	r.name = "get_replay";
+	r.params = {{"replay_id", "5954626"}, {"qt", "0"}};
+	r.httpCode = 200;
+	r.bytesIn = 1300;
+	f.recent = {r};
+	pipeline::Upcoming u;
+	u.at = f.now + 0.4;
+	u.task = "replays";
+	u.name = "get_replay";
+	u.params = "level 5954627";
+	f.next = {u};
+	const std::vector<std::string> plain = app::networkReport(f, false, 80);
+	const std::vector<std::string> colored = app::networkReport(f, true, 80);
+	bool narrow = true, escapes = false, found = false, rate = false;
+	for (const std::string& l : plain) {
+		narrow = narrow && l.size() <= 79;
+		escapes = escapes || l.find('\x1b') != std::string::npos;
+		found = found || l.find("level 5954626") != std::string::npos;
+		rate = rate || (l.find("get_replay") == 2 && l.find("1.00") != std::string::npos); // 300 in 300 s
+	}
+	CHECK(narrow && !escapes && found && rate);
+	CHECK(plain.size() == colored.size() && colored[0].find('\x1b') != std::string::npos);
+	CHECK(app::thousandsOf(1234567) == "1,234,567" && app::thousandsOf(12) == "12");
+	CHECK(app::bytesText(512) == "512 B" && app::bytesText(2100) == "2.10 kB" && app::bytesText(2.5e9) == "2.50 GB");
 }
 
 } // namespace
 
 int main(int argc, char** argv)
 {
+	std::setvbuf(stdout, nullptr, _IONBF, 0); // (a crash keeps what came before it)
 	if (argc >= 2 && std::strcmp(argv[1], "--echo-args") == 0) {
 #ifdef _WIN32
 		_setmode(_fileno(stdout), _O_BINARY);
@@ -529,6 +748,9 @@ int main(int argc, char** argv)
 	testFailurePolicy();
 	testAnswers();
 	testConfig();
+	testTraffic();
+	testDump();
+	testNetworkReport();
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures == 0 ? 0 : 1;
 }

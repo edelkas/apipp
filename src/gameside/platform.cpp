@@ -4,6 +4,7 @@
 // and sleep for rsblsb (OpSys), and a driver that sends one request at a
 // time and waits for the game's callback.
 #include "gameside.h"
+#include "traffic.h"
 
 #include <chrono>
 #include <condition_variable>
@@ -120,6 +121,7 @@ void init(const Settings& settings)
 	// from the settings.
 	svars.setString("server_name", settings.serverName.c_str(), 0x40);
 	svars.setString("server_endpoint", settings.endpoint.c_str(), 0x40);
+	setTrafficEndpoint(settings.endpoint);
 	svars.setInt("server_port", 0, 0x40);
 	svars.setBool("server_override", false, 0x40);
 	svars.setString("server_bin", "", 0x40);

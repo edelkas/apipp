@@ -5,6 +5,7 @@
 // steps from each older one.
 
 #include <string>
+#include <vector>
 
 #include "connection.h"
 
@@ -25,6 +26,12 @@ extern const char* const kKeyPlayersSeededAt; // when seed players last ran
 extern const char* const kKeyPlayersFixture;  // that fixture's checksum
 extern const char* const kKeyScoresSeededAt;  // when seed scores last ran
 extern const char* const kKeyScoresFixture;   // that fixture's checksum
+
+// The tables of the current schema, in creation order (a table after those
+// its foreign keys name).
+std::vector<std::string> tableNames();
+// The MySQL lock (GET_LOCK) a `start` holds on the database, and an import.
+std::string pipelineLockName(const std::string& database);
 
 // Creates the database `name` (utf8mb4) if it does not exist.
 void createDatabase(Connection& c, const std::string& name);
