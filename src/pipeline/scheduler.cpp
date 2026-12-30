@@ -45,6 +45,24 @@ void Scheduler::ran(int task, double started, double finished)
 	}
 }
 
+void Scheduler::setInterval(int task, double interval, double now)
+{
+	Task& t = tasks_[static_cast<size_t>(task)];
+	if (interval == t.interval) {
+		return;
+	}
+	const bool wasOff = t.interval < 0;
+	t.interval = interval;
+	if (interval < 0) {
+		return;
+	}
+	if (wasOff) {
+		t.due = now;
+	} else if (t.due > now + interval) {
+		t.due = now + interval;
+	}
+}
+
 FailurePolicy::Item& FailurePolicy::item(int key)
 {
 	for (auto& i : items_) {

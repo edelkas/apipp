@@ -85,6 +85,13 @@ bool open(const std::string& path, Level toFile, Level toConsole, bool append, s
 	return true;
 }
 
+void setLevels(Level toFile, Level toConsole)
+{
+	std::lock_guard<std::mutex> guard(lock);
+	fileLevel = toFile;
+	consoleLevel = toConsole;
+}
+
 void pauseConsole(bool paused)
 {
 	std::lock_guard<std::mutex> guard(lock);

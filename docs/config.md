@@ -9,6 +9,49 @@ Secrets can be written in the file or named by environment variable with
 the `_env` keys (`password_env = "APIPP_DB_PASSWORD"`); a variable that is
 set wins over the value in the file.
 
+## The config command
+
+```
+apipp [--config FILE] config                       every setting, as TOML, with notes
+apipp [--config FILE] config web                   a section's (web, web.colors, scores, ...)
+apipp [--config FILE] config web.port              one: its value, whether the file has it, when a change takes effect
+apipp [--config FILE] config web.port 8080         changes it in the file
+apipp [--config FILE] config web.port --reset      takes it out of the file: back to its default
+```
+
+A value is given as on the command line: text needs no quotes
+(`config web.palette solarized dark`), a colour may be `MENU 28`; anything
+else as TOML writes it (`-1`, `0.5`, `false`,
+`'[{ name = "a", url = "/a" }]'`). `server.paths.NAME` sets one request's
+path. The new file is checked whole before it is written (`web.tls_cert`
+without `tls_key` is refused, say), and only the one line changes: the
+file's comments, order and spacing stay; a key the file lacks is added
+after the last key of its table (or in a new table at the end), and a table
+it brought goes again when its key does. The file is written in place (it
+keeps its owner and mode; a private copy, `FILE.new`, is written first and
+kept should that fail); a file that does not exist yet is made private
+(0600). A key in an inline table (`paths = { ... }`) is left to be edited
+by hand.
+
+Secrets (`password`, `username`, `refresh_token`) are never shown (only
+whether they are set), nor set this way: on a command line they would stay
+in the shell's history and show in the process list. Their `_env` keys can.
+
+The same command works at the prompt of `apipp start`
+([pipeline.md](pipeline.md)): it changes the file the same way, and the
+settings marked **live** take effect there at once; the others at the next
+start (`config web.port` there also says what the running start uses, when
+that differs: `start --port`, say). `start --daemon` has no prompt: its
+settings change at its next start.
+
+| Live (at once) | At the next start |
+|---|---|
+| `[log]` `level`, `console_level` | `[general]`, `[database]`, `[steam]`: the connections and the account are opened once |
+| `[userlevels]` `newest_interval`, `sweep_interval`; `[scores]`' four intervals: the scheduler takes them before its next request (a task turned on is due at once; a shorter interval is due within it; a longer one keeps its next turn) | `[log]` `path`, `append`: the file is opened once |
+| `[network]`: the rates' window, the report's refresh and colors | `[server]`: the requests' server, paths, timeout and retries (a server changed mid-run would mix two servers' data) |
+| `[web]`: `palette`, `frame`, `links`, `latest_*`, `stats_refresh`, `search_max`, `search_page`; `[web.colors]` | `[userlevels]` `first_id`: the stored userlevels depend on it |
+| | `[web]` `enabled`, `address`, `port`, `tls_cert`, `tls_key`, `threads`: the socket; `game_dir`: the fonts are read once |
+
 ## [general]
 
 | Key | Default | |
@@ -126,7 +169,8 @@ The web pages `apipp start` serves ([web.md](web.md)).
 | `tls_cert`, `tls_key` | `""` | PEM certificate (with its chain) and key: HTTPS when both are given |
 | `threads` | `8` | requests served at once (1 to 256) |
 | `game_dir` | `""` | N++'s `NPP` folder: the Sys fonts (`Fonts/`) and `npp.ico` are served from it |
-| `palette` | `"vasquez"` | one of the game's 123 palettes (its name; case does not matter) |
+| `palette` | `"vasquez"` | one of the game's 123 palettes (its name; case does not matter): the default, which each visitor may change (the Config box) |
+| `frame` | `true` | a frame of tiles around the pages, as around a level in play |
 | `latest_scores` | `5` | rows of the latest highscores (0 to 100) |
 | `latest_top` | `20` | ... only runs ranked 0th to 19th; 0: any rank |
 | `latest_userlevels` | `5` | rows of the latest userlevels |

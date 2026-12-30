@@ -1,6 +1,7 @@
 // apipp: a third-party API server for N++.
 //
 //   apipp [--config FILE] start [--daemon] [--port N] [--local] [--no-server]
+//   apipp [--config FILE] config [NAME [VALUE] | NAME --reset]
 //   apipp [--config FILE] init
 //   apipp [--config FILE] seed levels [--fixture FILE]
 //   apipp [--config FILE] seed userlevels [--restart] [--mode solo|coop|race]
@@ -45,6 +46,7 @@
 #include "app/commands.h"
 #include "app/config.h"
 #include "app/log.h"
+#include "app/settings.h"
 #include "gameside/gameside.h"
 #include "steam/keeper.h"
 #include "steam/session.h"
@@ -76,7 +78,7 @@ Args parseArgs(int argc, char** argv, int from)
 {
 	// Options without a value.
 	static const char* const kFlags[] = {"--debug-curl", "--login", "--no-app-id", "--no-steam-id", "--restart",
-		"--version", "--help", "--no-simulate", "--redo", "--remove", "--daemon", "--force", "--local", "--no-server"};
+		"--version", "--help", "--no-simulate", "--redo", "--remove", "--daemon", "--force", "--local", "--no-server", "--reset"};
 	Args a;
 	for (int i = from; i < argc; i++) {
 		const std::string arg = argv[i];
@@ -754,6 +756,9 @@ const char* const kUsage =
 	"                                (help, network, quit); --daemon: in the background instead.\n"
 	"                                Serves the web pages ([web]; --port, --local: 127.0.0.1 only,\n"
 	"                                --no-server: none)\n"
+	"  config [NAME [VALUE] | NAME --reset]\n"
+	"                                show the settings (all, a section's: web, or one: web.port),\n"
+	"                                or change one in the config file (--reset: back to its default)\n"
 	"  init                          create the database and its tables\n"
 	"  upgrade                       take the database's schema to this version's\n"
 	"  seed levels [--fixture FILE]  the official levels, episodes and stories (and their maps)\n"
@@ -854,7 +859,7 @@ int serviceCommand(const std::string& command, const Args& a)
 				return status;
 			}
 		}
-		rc = app::startPipeline(config, util::isDaemon());
+		rc = app::startPipeline(config, a.get("config", "apipp.toml"), util::isDaemon());
 	} else if (command == "init") {
 		rc = app::initDatabase(config);
 	} else if (command == "upgrade") {
@@ -956,6 +961,11 @@ int main(int argc, char** argv)
 	if (command == "start" || command == "init" || command == "upgrade" || command == "seed" || command == "blacklist" ||
 		command == "scores" || command == "export" || command == "import") {
 		return serviceCommand(command, all);
+	}
+	if (command == "config") {
+		// The settings: no log, no database (and the file need not exist yet).
+		return app::configCommand(all.get("config", "apipp.toml"),
+			std::vector<std::string>(all.positional.begin() + 1, all.positional.end()), all.has("reset"));
 	}
 	if (command == "fixture" && all.positional.size() >= 2 && all.positional[1] != "build") {
 		return serviceCommand(command, all);

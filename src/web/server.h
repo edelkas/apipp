@@ -6,8 +6,10 @@
 // keeps.
 
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "app/config.h"
 #include "web/data.h"
@@ -16,6 +18,7 @@
 
 namespace httplib {
 class Server;
+struct Request;
 }
 
 namespace web {
@@ -38,22 +41,46 @@ public:
 	int port() const { return port_; }
 	// http://127.0.0.1:8080/ (the address as configured; 0.0.0.0 is every one).
 	std::string url() const;
+	// The live settings ([web]'s Live::Web ones: the palette, the colours,
+	// the frame, the links, the search's sizes), for the next requests.
+	void setWeb(const app::Config::Web& web);
 
 private:
+	// What the pages look like, made anew when the settings change.
+	struct Look {
+		app::Config::Web web;               // (its live settings)
+		Site site;                          // the default palette's
+		std::vector<std::string> themes;    // /theme.css of each palette
+		std::vector<std::string> themeUrls; // ... and its address
+		int palette = 0;                    // [web] palette's index
+	};
+
 	void loadFiles();
 	void routes();
 	SideData side() const;
+	std::shared_ptr<const Look> look() const;
+	std::shared_ptr<const Look> makeLook(const app::Config::Web& web) const;
+	// The site as this request sees it: the visitor's palette, its address.
+	Site siteFor(const httplib::Request& req, const Look& look) const;
 
-	const app::Config config_;
+	const app::Config config_; // the settings read once: the socket, TLS, threads, the fonts' folder
 	const SideSource& source_;
 	Pool* pool_;
 	std::unique_ptr<httplib::Server> server_;
 	std::thread thread_;
 	int port_ = 0;
-	Site site_;
-	std::string style_, theme_, script_;
+	std::string style_, script_;
 	std::string fonts_[4]; // Sys, Sys-Bold, Sys-Italic, Sys-BoldItalic (empty: not there)
 	std::string favicon_;
+	Fonts faces_; // which fonts there are
+	mutable std::mutex lookLock_;
+	std::shared_ptr<const Look> look_;
 };
+
+// The palette a request's cookie names (index), -1 for none or unknown.
+int cookiePalette(const std::string& cookieHeader);
+// Whether `back` is an address of this site to return to: a path, not
+// another site's (//host), nor /config.
+bool safeBack(const std::string& back);
 
 } // namespace web

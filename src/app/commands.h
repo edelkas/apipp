@@ -68,8 +68,9 @@ int buildScoresFixture(const Config& config, const std::string& sourceDb, const 
 
 // start: keeps the database up to date from the server (docs/pipeline.md)
 // until quit or Ctrl+C at its prompt; background: the process started by
-// --daemon (no prompt; a signal stops it).
-int startPipeline(const Config& config, bool background);
+// --daemon (no prompt; a signal stops it). `configPath`: the file, for the
+// prompt's config command.
+int startPipeline(const Config& config, const std::string& configPath, bool background);
 
 // export: the whole database to a dump file (docs/dump.md); an existing
 // file only with force.

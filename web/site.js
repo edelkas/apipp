@@ -1,7 +1,8 @@
 // API++'s pages' script (built into apipp; docs/web.md). The pages work
 // without it; with it, the search form shows the chosen kind's filters
-// only, the tab list follows the mode, and search results are sorted and
-// paged here, in the browser (the server sends them all at once).
+// only, the tab list follows the mode, search results are sorted and
+// paged here, in the browser (the server sends them all at once), and the
+// Config box's palette is set as soon as it is picked.
 (function () {
 	'use strict';
 
@@ -204,6 +205,20 @@
 		draw();
 	}
 
+	// The Config box: no button needed.
+	function setUpConfig() {
+		var palette = document.getElementById('config-palette');
+		var button = document.getElementById('config-set');
+		if (!palette || !button) {
+			return;
+		}
+		button.hidden = true;
+		palette.addEventListener('change', function () {
+			palette.form.submit();
+		});
+	}
+
 	setUpForm();
 	setUpResults();
+	setUpConfig();
 })();

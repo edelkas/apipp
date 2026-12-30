@@ -40,6 +40,12 @@ public:
 	// due at `finished`.
 	void ran(int task, double started, double finished);
 
+	// A new interval for `task` at `now` (the config command at start's
+	// prompt). Off to on: due now. Shorter: due no later than one new
+	// interval from now. Longer: its next turn stays, the cadence after it
+	// is the new one.
+	void setInterval(int task, double interval, double now);
+
 	size_t size() const { return tasks_.size(); }
 	const std::string& name(int task) const { return tasks_[static_cast<size_t>(task)].name; }
 	double interval(int task) const { return tasks_[static_cast<size_t>(task)].interval; }

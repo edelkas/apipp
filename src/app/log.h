@@ -19,6 +19,8 @@ Level parseLevel(const std::string& name);
 // Opens the file (path "" for none); false with `error` set when it cannot.
 bool open(const std::string& path, Level fileLevel, Level consoleLevel, bool append, std::string& error);
 void close();
+// New levels for the file and the console (the config command at start's prompt).
+void setLevels(Level fileLevel, Level consoleLevel);
 // While paused, nothing goes to stderr (the file still gets everything).
 void pauseConsole(bool paused);
 

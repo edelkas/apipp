@@ -270,6 +270,12 @@ struct Pipeline::Impl {
 	std::string trafficSince;
 	double lastTrafficSave = 0;
 
+	// New intervals, for the fetcher to take (setIntervals).
+	std::mutex intervalLock;
+	bool intervalsPending = false;
+	app::Config::Userlevels pendingUserlevels;
+	app::Config::Scores pendingScores;
+
 	std::thread fetcher;
 	std::thread processor;
 
@@ -552,10 +558,62 @@ struct Pipeline::Impl {
 		snapshot.inFlightSince = since;
 	}
 
+	// A task's interval, as the config has it.
+	int intervalOf(const TaskState& t) const
+	{
+		switch (t.task) {
+		case Task::Newest:
+			return config.userlevels.newestInterval;
+		case Task::Sweep:
+			return config.userlevels.sweepInterval;
+		case Task::Campaign:
+			return config.scores.campaignInterval;
+		case Task::UserlevelScores:
+			return config.scores.userlevelInterval;
+		case Task::Replays:
+			return config.scores.replayInterval;
+		}
+		return -1;
+	}
+
+	// The intervals setIntervals left (on the fetcher's thread: the
+	// scheduler and these settings are its own).
+	void takeIntervals()
+	{
+		{
+			std::lock_guard<std::mutex> guard(intervalLock);
+			if (!intervalsPending) {
+				return;
+			}
+			intervalsPending = false;
+			config.userlevels.newestInterval = pendingUserlevels.newestInterval;
+			config.userlevels.sweepInterval = pendingUserlevels.sweepInterval;
+			config.scores.campaignInterval = pendingScores.campaignInterval;
+			config.scores.userlevelInterval = pendingScores.userlevelInterval;
+			config.scores.replayInterval = pendingScores.replayInterval;
+			config.scores.replayRetryInterval = pendingScores.replayRetryInterval;
+		}
+		const double now = seconds();
+		for (size_t i = 0; i < tasks.size(); i++) {
+			scheduler.setInterval(static_cast<int>(i), intervalOf(tasks[i]), now);
+		}
+		if (config.scores.replayRetryInterval < 0) {
+			retryDue = false;
+		} else {
+			nextRetryCheck = 0; // (looked at again now)
+		}
+		APIPP_LOG_INFO("pipeline: new intervals: userlevels newest %s, sweep %s; campaign boards %s; userlevel boards %s; "
+			"replays %s; failed replays retried %s", every(config.userlevels.newestInterval).c_str(),
+			every(config.userlevels.sweepInterval).c_str(), every(config.scores.campaignInterval).c_str(),
+			every(config.scores.userlevelInterval).c_str(), every(config.scores.replayInterval).c_str(),
+			every(config.scores.replayRetryInterval).c_str());
+	}
+
 	void fetchLoop()
 	{
 		db::ThreadScope scope;
 		while (!stopping) {
+			takeIntervals();
 			publish(std::string(), 0);
 			const double now = seconds();
 			if (now < pauseUntil) {
@@ -1551,5 +1609,16 @@ std::vector<Upcoming> Pipeline::upcoming(size_t n) const { return impl_->upcomin
 Status Pipeline::status() const { return impl_->status(); }
 
 gameside::TrafficTotals Pipeline::lifetimeTraffic(std::string& since) const { return impl_->lifetime(since); }
+
+void Pipeline::setIntervals(const app::Config::Userlevels& userlevels, const app::Config::Scores& scores)
+{
+	{
+		std::lock_guard<std::mutex> guard(impl_->intervalLock);
+		impl_->pendingUserlevels = userlevels;
+		impl_->pendingScores = scores;
+		impl_->intervalsPending = true;
+	}
+	impl_->wake();
+}
 
 } // namespace pipeline

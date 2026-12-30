@@ -76,6 +76,10 @@ public:
 	// The server figures over the database's life (saved, and counted since
 	// the last save), and since when ("" for never).
 	gameside::TrafficTotals lifetimeTraffic(std::string& since) const;
+	// New intervals for the tasks ([userlevels] newest_interval and
+	// sweep_interval, [scores]' four), taken by the fetcher before its next
+	// pick (any thread).
+	void setIntervals(const app::Config::Userlevels& userlevels, const app::Config::Scores& scores);
 
 private:
 	struct Impl;

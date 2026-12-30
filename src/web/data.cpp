@@ -37,20 +37,24 @@ std::vector<LatestScore> readLatestScores(db::Connection& c, int count, int top)
 	const std::string n = std::to_string(count);
 	const std::string ranked = top > 0 ? "s.`rank` < " + std::to_string(top) : std::string("s.`rank` IS NOT NULL");
 	auto part = [&](int type, const char* scores, const char* boards, const char* column, const char* extra) {
-		return "(SELECT " + std::to_string(type) + " AS t, s.id, s.player_id, p.name, b.code, s.`rank`, s.timestamp FROM " +
+		return "(SELECT " + std::to_string(type) + " AS t, s.id, s.player_id, p.name, b.code, s.`rank`, s.timestamp, s." +
+			column + " AS board_id FROM " +
 			scores + " s JOIN " + boards + " b ON b.id = s." + column + " JOIN players p ON p.id = s.player_id WHERE " +
 			extra + ranked + " ORDER BY s.id DESC LIMIT " + n + ")";
 	};
-	const std::string sql = "SELECT player_id, name, code, `rank` FROM (" +
+	const std::string sql = "SELECT t, player_id, name, code, `rank`, board_id, DATE_FORMAT(timestamp, '%Y-%m-%d %H:%i') FROM (" +
 		part(0, "level_scores", "levels", "level_id", (std::string("s.id < ") + kSubmitted + " AND ").c_str()) +
 		" UNION ALL " + part(1, "episode_scores", "episodes", "episode_id", "") + " UNION ALL " +
 		part(2, "story_scores", "stories", "story_id", "") + ") x ORDER BY timestamp DESC, t, id DESC LIMIT " + n;
 	for (const db::Row& r : c.query(sql)) {
 		LatestScore s;
-		s.playerId = static_cast<uint32_t>(number(r[0]));
-		s.player = r[1];
-		s.board = r[2].value_or("");
-		s.rank = static_cast<unsigned int>(number(r[3]));
+		s.type = static_cast<int>(number(r[0]));
+		s.playerId = static_cast<uint32_t>(number(r[1]));
+		s.player = r[2];
+		s.board = r[3].value_or("");
+		s.rank = static_cast<unsigned int>(number(r[4]));
+		s.boardId = static_cast<uint32_t>(number(r[5]));
+		s.time = r[6].value_or("");
 		out.push_back(std::move(s));
 	}
 	return out;
@@ -62,7 +66,8 @@ std::vector<LatestUserlevel> readLatestUserlevels(db::Connection& c, int count)
 	if (count <= 0) {
 		return out;
 	}
-	for (const db::Row& r : c.query("SELECT u.id, u.name, u.player_id, p.name FROM userlevels u"
+	for (const db::Row& r : c.query("SELECT u.id, u.name, u.player_id, p.name, DATE_FORMAT(u.timestamp, '%Y-%m-%d %H:%i')"
+									" FROM userlevels u"
 									" LEFT JOIN players p ON p.id = u.player_id ORDER BY u.id DESC LIMIT " +
 			 std::to_string(count))) {
 		LatestUserlevel u;
@@ -70,6 +75,7 @@ std::vector<LatestUserlevel> readLatestUserlevels(db::Connection& c, int count)
 		u.name = r[1].value_or("");
 		u.authorId = static_cast<uint32_t>(number(r[2]));
 		u.author = r[3];
+		u.time = r[4].value_or("");
 		out.push_back(std::move(u));
 	}
 	return out;
@@ -112,7 +118,7 @@ Stats countStats(db::Connection& c)
 	return s;
 }
 
-DatabaseSide::DatabaseSide(const app::Config& config) : config_(config) {}
+DatabaseSide::DatabaseSide(const app::Config& config) : config_(config), web_(config.web) {}
 
 DatabaseSide::~DatabaseSide() { stop(); }
 
@@ -136,10 +142,27 @@ SideData DatabaseSide::side() const
 	return data_;
 }
 
+void DatabaseSide::setWeb(const app::Config::Web& web)
+{
+	{
+		std::lock_guard<std::mutex> l(lock_);
+		web_ = web;
+		newSettings_ = true;
+	}
+	wake_.notify_all();
+}
+
 void DatabaseSide::readLists(db::Connection& c)
 {
-	std::vector<LatestScore> scores = readLatestScores(c, config_.web.latestScores, config_.web.latestTop);
-	std::vector<LatestUserlevel> userlevels = readLatestUserlevels(c, config_.web.latestUserlevels);
+	int rows = 0, top = 0, userlevelRows = 0;
+	{
+		std::lock_guard<std::mutex> l(lock_);
+		rows = web_.latestScores;
+		top = web_.latestTop;
+		userlevelRows = web_.latestUserlevels;
+	}
+	std::vector<LatestScore> scores = readLatestScores(c, rows, top);
+	std::vector<LatestUserlevel> userlevels = readLatestUserlevels(c, userlevelRows);
 	std::lock_guard<std::mutex> l(lock_);
 	data_.scores = std::move(scores);
 	data_.userlevels = std::move(userlevels);
@@ -161,10 +184,18 @@ void DatabaseSide::run()
 	double listsDue = 0, statsDue = 0, retryAt = 0;
 	std::unique_lock<std::mutex> l(lock_);
 	while (!stopping_) {
+		if (newSettings_) {
+			// New rows or intervals: the lists read again now, the stats
+			// within the new interval.
+			newSettings_ = false;
+			listsDue = 0;
+			statsDue = std::min(statsDue, now() + web_.statsRefresh);
+		}
+		const double latestRefresh = web_.latestRefresh, statsRefresh = web_.statsRefresh;
 		const double t = now();
 		const double next = connected ? std::min(listsDue, statsDue) : retryAt;
 		if (t < next) {
-			wake_.wait_for(l, std::chrono::duration<double>(next - t));
+			wake_.wait_for(l, std::chrono::duration<double>(next - t), [this] { return stopping_ || newSettings_; });
 			continue;
 		}
 		l.unlock();
@@ -186,12 +217,12 @@ void DatabaseSide::run()
 			}
 			if (now() >= listsDue) {
 				readLists(c);
-				listsDue = now() + config_.web.latestRefresh;
+				listsDue = now() + latestRefresh;
 			}
 			if (now() >= statsDue) {
 				const double began = now();
 				countStats(c);
-				statsDue = now() + config_.web.statsRefresh;
+				statsDue = now() + statsRefresh;
 				APIPP_LOG_DEBUG("web: stats counted in %.2f s", now() - began);
 			}
 		} catch (const db::Error& e) {

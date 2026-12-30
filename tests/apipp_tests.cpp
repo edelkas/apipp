@@ -21,6 +21,8 @@
 
 #include "app/config.h"
 #include "app/network_report.h"
+#include "app/settings.h"
+#include "app/toml_edit.h"
 #include "db/players.h"
 #include "dump/dump.h"
 #include "fixtures/fixtures.h"
@@ -316,6 +318,28 @@ void testProcess(const char* self)
 }
 
 // The pipeline's scheduler, on a simulated clock: requests of 0.4 s.
+// New intervals while it runs (the config command at start's prompt).
+void testSchedulerIntervals()
+{
+	pipeline::Scheduler s;
+	s.add("a", 300, 0);
+	s.add("b", -1, 0);
+	s.add("c", 60, 0);
+	s.ran(0, 0, 1);       // a: due at 300
+	s.ran(2, 0, 1);       // c: due at 60
+	s.setInterval(0, 10, 100);   // shorter: due within 10 s of now
+	CHECK(s.interval(0) == 10 && s.due(0) == 110);
+	s.setInterval(1, 5, 100);    // off to on: due now
+	CHECK(s.interval(1) == 5 && s.due(1) == 100);
+	s.setInterval(2, 3600, 20);  // longer: its turn stays
+	CHECK(s.interval(2) == 3600 && s.due(2) == 60);
+	s.setInterval(2, -1, 20);    // off
+	double wait = 0;
+	CHECK(s.interval(2) < 0 && s.pick(1000, {false, false, true}, wait) < 0 && wait < 0);
+	s.setInterval(0, 0, 100);    // full throttle: due now
+	CHECK(s.due(0) == 100);
+}
+
 void testScheduler()
 {
 	struct Run {
@@ -547,6 +571,171 @@ void testConfig()
 		CHECK(!load(text, w, error));
 	}
 	std::filesystem::remove(file);
+	CHECK(config.web.frame);
+	app::Config w3;
+	CHECK(app::loadConfigText("[web]\nframe = false\n", "t.toml", w3, error) && !w3.web.frame);
+
+	// The fields: unique names, and each default written as TOML reads back
+	// the same (every field, every type).
+	std::string document, section;
+	std::vector<std::string> names;
+	for (const app::Field& f : app::configFields()) {
+		names.push_back(f.name());
+		CHECK(app::findField(f.name()) == &f);
+		if (f.type == app::FieldType::Secret) {
+			continue;
+		}
+		if (section != f.section) {
+			section = f.section;
+			document += "[" + section + "]\n";
+		}
+		document += std::string(f.key) + " = " + app::fieldValue(f, config) + "\n";
+	}
+	std::sort(names.begin(), names.end());
+	CHECK(std::adjacent_find(names.begin(), names.end()) == names.end() && names.size() == 62);
+	app::Config round;
+	round.web.links.clear();
+	round.web.palette = "Classic";
+	CHECK(app::loadConfigText(document, "all.toml", round, error));
+	for (const app::Field& f : app::configFields()) {
+		CHECK(app::sameValue(f, round, config));
+	}
+	CHECK(app::fieldValue(*app::findField("web.colors.solid_text"), config) == "[\"MENU\", 28]");
+	CHECK(app::fieldValue(*app::findField("web.links"), config) == "[{ name = \"Discord\", url = \"https://discord.gg/nplusplus\" }]");
+	CHECK(app::fieldValue(*app::findField("network.report_refresh"), config) == "1" &&
+		app::fieldValue(*app::findField("database.password"), config).empty());
+	CHECK(app::tomlString("a\"b\\c\n\x01") == "\"a\\\"b\\\\c\\n\\u0001\"");
+	app::Config one;
+	CHECK(app::readField(*app::findField("web.port"), "8080", one, error) && one.web.port == 8080);
+	CHECK(!app::readField(*app::findField("web.port"), "70000", one, error) && one.web.port == 8080);
+	CHECK(!app::readField(*app::findField("web.port"), "\"80\"", one, error));
+	CHECK(!app::readField(*app::findField("web.frame"), "yes", one, error) && error.find("not a TOML value") != std::string::npos);
+	CHECK(app::readField(*app::findField("network.rate_window"), "60.5", one, error) && one.network.rateWindow == 60.5);
+	// A secret from the variable its _env key names.
+#ifdef _WIN32
+	_putenv_s("APIPP_TEST_SECRET", "s3");
+#else
+	setenv("APIPP_TEST_SECRET", "s3", 1);
+#endif
+	app::Config env;
+	CHECK(app::loadConfigText("[database]\npassword = \"file\"\npassword_env = \"APIPP_TEST_SECRET\"\n", "e.toml", env, error) &&
+		env.database.password == "s3" && env.database.passwordEnv == "APIPP_TEST_SECRET");
+}
+
+// The TOML editor: values replaced in place, keys added and taken out, the
+// rest of the text as it was.
+void testTomlEdit()
+{
+	std::string error;
+	const std::string start = "# top\n[web]\nport = 80 # the port\n\n# colours\n[web.colors]\nsolid = [\n  \"MENU\", 28, # a comment ]\n]\n";
+	std::string t = start;
+	CHECK(app::setTomlValue(t, {"web", "port"}, "8080", error) &&
+		t == "# top\n[web]\nport = 8080 # the port\n\n# colours\n[web.colors]\nsolid = [\n  \"MENU\", 28, # a comment ]\n]\n");
+	CHECK(app::setTomlValue(t, {"web", "palette"}, "\"Classic\"", error) &&
+		t.find("port = 8080 # the port\npalette = \"Classic\"\n\n# colours\n") != std::string::npos);
+	CHECK(app::setTomlValue(t, {"web", "colors", "text"}, "[\"NINJA\", 1]", error) &&
+		t.find("]\ntext = [\"NINJA\", 1]\n") != std::string::npos);
+	CHECK(app::setTomlValue(t, {"scores", "replay_interval"}, "-1", error) && t.size() > 32 &&
+		t.compare(t.size() - 32, 32, "\n\n[scores]\nreplay_interval = -1\n") == 0);
+	app::Config c;
+	CHECK(app::loadConfigText(t, "t.toml", c, error) && c.web.port == 8080 && c.web.palette == "Classic" &&
+		c.web.colors.text.index == 1 && c.web.colors.solid.index == 28 && c.scores.replayInterval == -1);
+	bool removed = false;
+	CHECK(app::removeTomlValue(t, {"web", "colors", "solid"}, removed, error) && removed &&
+		t.find("solid") == std::string::npos && t.find("[web.colors]\ntext") != std::string::npos);
+	CHECK(app::removeTomlValue(t, {"web", "threads"}, removed, error) && !removed);
+	app::TomlLayout layout;
+	CHECK(app::scanToml(start, layout, error) && layout.entries.size() == 2 && layout.headers.size() == 2 &&
+		layout.entries[1].path == std::vector<std::string>({"web", "colors", "solid"}));
+	// Strings with # and quotes in them, a multi-line one, a dotted key.
+	std::string s = "[general]\nngine = \"a # b \\\" c\" # d\n[web]\nlinks = [{ name = \"\"\"x\n]\"\"\", url = '/a' }]\ncolors.solid = [\"MENU\", 1]\n";
+	CHECK(app::setTomlValue(s, {"general", "ngine"}, "\"n\"", error) && s.compare(0, 26, "[general]\nngine = \"n\" # d\n") == 0);
+	CHECK(app::setTomlValue(s, {"web", "colors", "solid"}, "[\"MENU\", 2]", error) &&
+		s.find("colors.solid = [\"MENU\", 2]\n") != std::string::npos);
+	CHECK(app::setTomlValue(s, {"web", "links"}, "[]", error) && s.find("links = []\ncolors.solid") != std::string::npos);
+	// An inline table: by hand.
+	std::string inl = "[server]\npaths = { get_scores = \"a\" }\n";
+	CHECK(!app::setTomlValue(inl, {"server", "paths", "get_scores"}, "\"b\"", error) &&
+		error.find("inline table") != std::string::npos && inl == "[server]\npaths = { get_scores = \"a\" }\n");
+	// Windows line ends kept; a last line without one.
+	std::string crlf = "[web]\r\nport = 80\r\n";
+	CHECK(app::setTomlValue(crlf, {"web", "palette"}, "\"x\"", error) && crlf == "[web]\r\nport = 80\r\npalette = \"x\"\r\n");
+	std::string open = "[web]\nport = 80";
+	CHECK(app::setTomlValue(open, {"web", "frame"}, "false", error) && open == "[web]\nport = 80\nframe = false\n");
+	std::string empty;
+	CHECK(app::setTomlValue(empty, {"web", "frame"}, "false", error) && empty == "[web]\nframe = false\n");
+	CHECK(app::tomlKey("solid_text") == "solid_text" && app::tomlKey("a b") == "\"a b\"");
+	// A key added then taken out: the text as it was (the table it brought
+	// goes with it), but for a table a comment tells of.
+	for (const std::string original : {std::string("[web]\ngame_dir = 'x'\n"), std::string("[web]\r\ngame_dir = 'x'\r\n"),
+			 std::string("[web]\ngame_dir = 'x'"), std::string()}) {
+		std::string r = original;
+		CHECK(app::setTomlValue(r, {"web", "colors", "solid"}, "[\"MENU\", 1]", error) && r != original);
+		CHECK(app::removeTomlValue(r, {"web", "colors", "solid"}, removed, error) && removed &&
+			(r == original || (!original.empty() && original.back() != '\n' && r == original + "\n")));
+	}
+	std::string middle = "[web.colors]\nsolid = [\"MENU\", 1]\n\n[scores]\nreplay_interval = 1\n";
+	CHECK(app::removeTomlValue(middle, {"web", "colors", "solid"}, removed, error) && middle == "[scores]\nreplay_interval = 1\n");
+	std::string told = "[a]\nx = 1\n# the colours\n[web.colors]\nsolid = [\"MENU\", 1]\n";
+	CHECK(app::removeTomlValue(told, {"web", "colors", "solid"}, removed, error) && told == "[a]\nx = 1\n# the colours\n[web.colors]\n");
+}
+
+// The config command on a file: shown, changed, refused, reset.
+void testSettings()
+{
+	const std::filesystem::path file = std::filesystem::temp_directory_path() / "apipp_tests_settings.toml";
+	const std::string path = file.string();
+	std::filesystem::remove(file);
+	auto read = [&path] {
+		std::string text;
+		util::readFile(path, text);
+		return text;
+	};
+	std::string out, error;
+	CHECK(app::describeSettings(path, "web.palette", nullptr, out, error) && out.find("web.palette = \"vasquez\" (the default: no file") == 0);
+	app::SettingChange ch;
+	std::string v = "Classic";
+	CHECK(app::changeSetting(path, "web.palette", &v, ch, error) && ch.fileChanged && read() == "[web]\npalette = \"Classic\"\n");
+	CHECK(ch.message.find("(was \"vasquez\"): saved to") != std::string::npos && ch.fresh.web.palette == "Classic");
+	CHECK(app::changeSetting(path, "web.palette", &v, ch, error) && !ch.fileChanged && ch.message.find("already") != std::string::npos);
+	v = "MENU, 3";
+	CHECK(app::changeSetting(path, "web.colors.solid", &v, ch, error) && read().find("[web.colors]\nsolid = [\"MENU\", 3]\n") != std::string::npos);
+	v = "0.5";
+	CHECK(app::changeSetting(path, "network.report_refresh", &v, ch, error) && ch.fresh.network.reportRefresh == 0.5);
+	v = "/x/get_scores";
+	CHECK(app::changeSetting(path, "server.paths.get_scores", &v, ch, error) &&
+		ch.fresh.server.paths["get_scores"] == "/x/get_scores" && read().find("[server.paths]\nget_scores = \"/x/get_scores\"") != std::string::npos);
+	const std::string before = read();
+	v = "x";
+	CHECK(!app::changeSetting(path, "server.paths.nope", &v, ch, error) && error.find("no request") != std::string::npos);
+	CHECK(!app::changeSetting(path, "web.port", &v, ch, error) && read() == before);
+	v = "c.pem"; // tls_key missing: the whole file is checked
+	CHECK(!app::changeSetting(path, "web.tls_cert", &v, ch, error) && error.find("not saved") == 0 && read() == before);
+	v = "nope";
+	CHECK(!app::changeSetting(path, "web.palette", &v, ch, error) && read() == before);
+	v = "hunter2";
+	CHECK(!app::changeSetting(path, "database.password", &v, ch, error) && error.find("secret") != std::string::npos && read() == before);
+	CHECK(!app::changeSetting(path, "web.nope", &v, ch, error) && error.find("no setting") == 0);
+	CHECK(app::changeSetting(path, "web.palette", nullptr, ch, error) && ch.after == "\"vasquez\"" &&
+		read().find("palette") == std::string::npos && ch.message.find("taken out of") != std::string::npos);
+	CHECK(app::changeSetting(path, "web.palette", nullptr, ch, error) && ch.message.find("is not in") != std::string::npos);
+	CHECK(app::describeSettings(path, "", nullptr, out, error) && out.find("[web.colors]\n") != std::string::npos &&
+		out.find("solid = [\"MENU\", 3]") != std::string::npos && out.find("# default, live") != std::string::npos &&
+		out.find("password = (hidden: not set)") != std::string::npos);
+	CHECK(app::describeSettings(path, "web.colors", nullptr, out, error) && out.find("[web]") == std::string::npos &&
+		out.find("[web.colors]") == 0);
+	app::Config running;
+	running.web.port = 8080;
+	CHECK(app::describeSettings(path, "web.port", &running, out, error) && out.find("This start runs with 8080 until") != std::string::npos &&
+		out.find("next start") != std::string::npos);
+	CHECK(app::describeSettings(path, "database.password", &running, out, error) && out.find("(hidden: not set)") != std::string::npos);
+	// Changed and reset: the file as it was, written in place (no copy left).
+	const std::string kept = read();
+	v = "MENU 7";
+	CHECK(app::changeSetting(path, "web.colors.border", &v, ch, error) && read() != kept);
+	CHECK(app::changeSetting(path, "web.colors.border", nullptr, ch, error) && read() == kept);
+	CHECK(!std::filesystem::exists(path + ".new"));
+	std::filesystem::remove(file);
 }
 
 // The pages: palettes, escaping, the theme, and the server itself on a
@@ -597,12 +786,19 @@ void testWeb()
 	s.playerId = 5;
 	s.player = "<b>x</b>";
 	s.board = "SI-A-00-00";
+	s.boardId = 12;
 	s.rank = 3;
+	s.time = "2026-12-30 14:05";
+	fake.data.scores.push_back(s);
+	s.type = 1;
+	s.board = "SI-A-00";
+	s.boardId = 77;
 	fake.data.scores.push_back(s);
 	web::LatestUserlevel u;
 	u.id = 30000;
 	u.name = "a & b";
 	u.authorId = 7;
+	u.time = "2021-05-06 07:08";
 	fake.data.userlevels.push_back(u);
 	config.web.address = "127.0.0.1";
 	web::WebServer server(config, fake, nullptr);
@@ -624,7 +820,58 @@ void testWeb()
 		CHECK(b.find("href=\"https://discord.gg/nplusplus\"") != std::string::npos);
 		CHECK(b.find("Pick a function") != std::string::npos);
 		CHECK(home->get_header_value("X-Content-Type-Options") == "nosniff");
+		// Links and dates in the side tables.
+		CHECK(b.find("<a href=\"/player/5\">&lt;b&gt;x") != std::string::npos);
+		CHECK(b.find("<a href=\"/level/12\">SI-A-00-00</a>") != std::string::npos &&
+			b.find("<a href=\"/episode/77\">SI-A-00</a>") != std::string::npos);
+		CHECK(b.find("<td class=\"nowrap\" title=\"2026-12-30 14:05 UTC\">2026-12-30</td>") != std::string::npos);
+		CHECK(b.find("<a href=\"/userlevel/30000\">a &amp; b</a>") != std::string::npos &&
+			b.find("<a href=\"/player/7\"><span class=\"dim\">player 7</span></a>") != std::string::npos &&
+			b.find(">2021-05-06<") != std::string::npos);
+		// The Config box, the frame, the default palette's theme.
+		CHECK(b.find("id=\"config-palette\"") != std::string::npos &&
+			b.find("<option value=\"\" selected>default (vasquez)</option>") != std::string::npos &&
+			b.find("name=\"back\" value=\"/\"") != std::string::npos);
+		CHECK(b.find("<body class=\"framed\">") != std::string::npos);
+		CHECK(b.find("/theme.css?p=" + std::to_string(web::paletteIndex("vasquez")) + "&amp;v=") != std::string::npos);
+		CHECK(b.find("Latest highscores") < b.find("Search") && b.find(">Search<") < b.find(">Config<") &&
+			b.find(">Config<") < b.find(">Stats<"));
 	}
+	// A visitor's palette: /config sets the cookie and goes back.
+	const int classic = web::paletteIndex("Classic");
+	auto set = client.Get("/config?palette=Classic&back=%2Fsearch%3Fq%3Da");
+	CHECK(set && set->status == 303 && set->get_header_value("Location") == "/search?q=a" &&
+		set->get_header_value("Set-Cookie").find("palette=classic; Path=/") == 0);
+	auto unset = client.Get("/config?palette=&back=/");
+	CHECK(unset && unset->status == 303 && unset->get_header_value("Set-Cookie").find("Max-Age=0") != std::string::npos);
+	auto away = client.Get("/config?palette=Classic&back=//evil.example/");
+	CHECK(away && away->status == 303 && away->get_header_value("Location") == "/");
+	auto nope = client.Get("/config?palette=nope");
+	CHECK(nope && nope->status == 400 && nope->get_header_value("Set-Cookie").empty());
+	auto withCookie = client.Get("/episode/3", httplib::Headers{{"Cookie", "x=1; palette=Classic"}});
+	CHECK(withCookie && withCookie->status == 200 && withCookie->body.find("episode 3") != std::string::npos &&
+		withCookie->body.find("/theme.css?p=" + std::to_string(classic) + "&amp;v=") != std::string::npos &&
+		withCookie->body.find("<option value=\"classic\" selected>") != std::string::npos &&
+		withCookie->body.find("name=\"back\" value=\"/episode/3\"") != std::string::npos);
+	auto classicTheme = client.Get(("/theme.css?p=" + std::to_string(classic)).c_str());
+	auto defaultTheme = client.Get("/theme.css");
+	CHECK(classicTheme && defaultTheme && classicTheme->status == 200 && classicTheme->body != defaultTheme->body &&
+		classicTheme->body.find("The classic palette") != std::string::npos);
+	CHECK(web::cookiePalette("a=b; palette=solarized%20dark") == web::paletteIndex("solarized dark") &&
+		web::cookiePalette("palette=nope") < 0 && web::cookiePalette("") < 0 && web::cookiePalette("xpalette=Classic") < 0);
+	CHECK(web::safeBack("/search?q=a") && !web::safeBack("//x") && !web::safeBack("/\\x") && !web::safeBack("https://x") &&
+		!web::safeBack("/config?palette=a") && !web::safeBack("") && !web::safeBack("/a\nb"));
+	// The live settings: no frame, another default palette, no links.
+	app::Config::Web live = config.web;
+	live.frame = false;
+	live.palette = "Classic";
+	live.links.clear();
+	server.setWeb(live);
+	auto after = client.Get("/");
+	CHECK(after && after->body.find("<body>") != std::string::npos && after->body.find("default (classic)") != std::string::npos &&
+		after->body.find("discord") == std::string::npos &&
+		after->body.find("/theme.css?p=" + std::to_string(classic) + "&amp;v=") != std::string::npos);
+	server.setWeb(config.web);
 	auto style = client.Get("/style.css");
 	CHECK(style && style->status == 200 && style->body.find("#columns") != std::string::npos &&
 		style->get_header_value("Content-Type").find("text/css") == 0);
@@ -944,9 +1191,12 @@ int main(int argc, char** argv)
 	testArchiveFixtures();
 	testProcess(argv[0]);
 	testScheduler();
+	testSchedulerIntervals();
 	testFailurePolicy();
 	testAnswers();
 	testConfig();
+	testTomlEdit();
+	testSettings();
 	testTraffic();
 	testDump();
 	testNetworkReport();

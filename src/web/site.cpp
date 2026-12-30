@@ -44,39 +44,77 @@ std::string row(const std::string& cells, const char* cls = nullptr)
 	return cls == nullptr ? "<tr>" + cells + "</tr>\n" : std::string("<tr class=\"") + cls + "\">" + cells + "</tr>\n";
 }
 
-// A player's name, or their id while the name is unknown.
-std::string playerName(uint32_t id, const std::optional<std::string>& name)
+// A player's name, or their id while the name is unknown, linking to
+// their page.
+std::string playerLink(uint32_t id, const std::optional<std::string>& name)
 {
-	return name && !name->empty() ? escape(*name) : "<span class=\"dim\">player " + std::to_string(id) + "</span>";
+	const std::string text = name && !name->empty() ? escape(*name) : "<span class=\"dim\">player " + std::to_string(id) + "</span>";
+	return "<a href=\"/player/" + std::to_string(id) + "\">" + text + "</a>";
 }
+
+// A date cell: the day shown, the time (UTC) on hover.
+std::string dateCell(const std::string& time)
+{
+	return "<td class=\"nowrap\" title=\"" + escape(time) + " UTC\">" + escape(time.substr(0, 10)) + "</td>";
+}
+
+// A row that says the list is not there (yet).
+std::string emptyRow(const char* text, int columns)
+{
+	return "<tr><td class=\"dim\" colspan=\"" + std::to_string(columns) + "\">" + text + "</td></tr>\n";
+}
+
+const char* const kBoardPaths[3] = {"/level/", "/episode/", "/story/"};
 
 Box latestScoresBox(const SideData& data)
 {
-	Box b = makeBox("Latest highscores", "", 3);
+	Box b = makeBox("Latest highscores", "", 4);
 	if (!data.listsReady) {
-		b.rows = row(cell("reading...", "dim") + cell("") + cell(""));
+		b.rows = emptyRow("reading...", 4);
 	} else if (data.scores.empty()) {
-		b.rows = row(cell("none yet", "dim") + cell("") + cell(""));
+		b.rows = emptyRow("none yet", 4);
 	}
 	for (const LatestScore& s : data.scores) {
-		b.rows += row(cell(playerName(s.playerId, s.player)) + cell(escape(s.board), "nowrap") +
-			cell(ordinal(s.rank), "n"));
+		const char* path = kBoardPaths[s.type >= 0 && s.type < 3 ? s.type : 0];
+		b.rows += row(cell(playerLink(s.playerId, s.player)) +
+			cell("<a href=\"" + std::string(path) + std::to_string(s.boardId) + "\">" + escape(s.board) + "</a>", "nowrap") +
+			cell(ordinal(s.rank), "n") + dateCell(s.time));
 	}
 	return b;
 }
 
 Box latestUserlevelsBox(const SideData& data)
 {
-	Box b = makeBox("Latest userlevels", "", 2);
+	Box b = makeBox("Latest userlevels", "", 3);
 	if (!data.listsReady) {
-		b.rows = row(cell("reading...", "dim") + cell(""));
+		b.rows = emptyRow("reading...", 3);
 	} else if (data.userlevels.empty()) {
-		b.rows = row(cell("none yet", "dim") + cell(""));
+		b.rows = emptyRow("none yet", 3);
 	}
 	for (const LatestUserlevel& u : data.userlevels) {
-		b.rows += row(cell(escape(u.name)) + cell(playerName(u.authorId, u.author)));
+		b.rows += row(cell("<a href=\"/userlevel/" + std::to_string(u.id) + "\">" + escape(u.name) + "</a>") +
+			cell(playerLink(u.authorId, u.author)) + dateCell(u.time));
 	}
 	return b;
+}
+
+// The visitor's settings, kept in a cookie (/config): the palette.
+Box configBox(const Site& site)
+{
+	std::string palettes = "<select name=\"palette\" id=\"config-palette\" title=\"the pages' colours\">" +
+		std::string("<option value=\"\"") + (site.palette.empty() ? " selected" : "") + ">default (" +
+		escape(site.defaultPalette) + ")</option>";
+	for (int p = 0; p < paletteCount(); p++) {
+		const std::string name = paletteName(p);
+		palettes += "<option value=\"" + escape(name) + "\"" + (name == site.palette ? " selected" : "") + ">" +
+			escape(name) + "</option>";
+	}
+	palettes += "</select>";
+	return makeBox("Config",
+		row(cell("<form class=\"config\" action=\"/config\" method=\"get\"><label>palette " + palettes + "</label>"
+				 "<input type=\"hidden\" name=\"back\" value=\"" + escape(site.self.empty() ? "/" : site.self) + "\">"
+				 "<button type=\"submit\" id=\"config-set\">set</button></form>")),
+		1);
 }
 
 Box searchBox()
@@ -201,6 +239,7 @@ void addSideBoxes(Page& page, const Site& site, const SideData& data)
 	page.left.push_back(latestScoresBox(data));
 	page.left.push_back(latestUserlevelsBox(data));
 	page.right.push_back(searchBox());
+	page.right.push_back(configBox(site));
 	page.right.push_back(statsBox(data.stats));
 	if (!site.links.empty()) {
 		page.right.push_back(linksBox(site));
@@ -245,7 +284,7 @@ std::string renderPage(const Site& site, const Page& page)
 	if (!site.scriptUrl.empty()) {
 		html += "<script src=\"" + escape(site.scriptUrl) + "\" defer></script>\n";
 	}
-	html += "</head>\n<body>\n<div id=\"logo\"><a href=\"/\">API++</a></div>\n<nav id=\"menu\">";
+	html += std::string("</head>\n<body") + (site.frame ? " class=\"framed\"" : "") + ">\n<div id=\"logo\"><a href=\"/\">API++</a></div>\n<nav id=\"menu\">";
 	for (const Function& f : functions()) {
 		html += std::string("<a href=\"") + f.path + "\"" + (page.current == f.path ? " class=\"current\"" : "") +
 			">" + f.name + "</a> ";
@@ -258,9 +297,11 @@ std::string renderPage(const Site& site, const Page& page)
 	return html;
 }
 
-std::string themeCss(const app::Config::Web& web, const Fonts& fonts)
+std::string themeCss(const app::Config::Web& web, const Fonts& fonts, int palette)
 {
-	const int palette = paletteIndex(web.palette);
+	if (palette < 0 || palette >= paletteCount()) {
+		palette = paletteIndex(web.palette);
+	}
 	auto colour = [palette](const app::Config::Web::Colour& c) {
 		Rgb rgb;
 		paletteColour(palette, c.swatch, c.index, rgb);

@@ -33,13 +33,17 @@ public:
 	void start();
 	void stop();
 	SideData side() const override;
+	// The live settings: how many rows, how often (lists read again now).
+	void setWeb(const app::Config::Web& web);
 
 private:
 	void run();
 	void readLists(db::Connection& c);
 	void countStats(db::Connection& c);
 
-	const app::Config config_;
+	const app::Config config_;    // the database's settings
+	app::Config::Web web_;        // the lists' and intervals' (under lock_)
+	bool newSettings_ = false;
 	mutable std::mutex lock_;
 	std::condition_variable wake_;
 	bool stopping_ = false;

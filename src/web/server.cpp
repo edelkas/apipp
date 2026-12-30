@@ -1,5 +1,6 @@
 #include "server.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <exception>
@@ -8,6 +9,7 @@
 #include <zlib.h>
 
 #include "app/log.h"
+#include "web/palettes.h"
 #include "web/search.h"
 
 // web/style.css, built in (cmake/embed.cmake).
@@ -52,7 +54,74 @@ bool readFile(const std::string& path, std::string& out)
 	return true;
 }
 
+const char* const kCookie = "palette";
+
+std::string percentEncode(const std::string& s)
+{
+	std::string out;
+	for (unsigned char ch : s) {
+		if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' ||
+			ch == '.' || ch == '~') {
+			out += static_cast<char>(ch);
+		} else {
+			char hex[4];
+			std::snprintf(hex, sizeof hex, "%%%02X", ch);
+			out += hex;
+		}
+	}
+	return out;
+}
+
+std::string percentDecode(const std::string& s)
+{
+	std::string out;
+	for (size_t i = 0; i < s.size(); i++) {
+		const auto hex = [](char ch) {
+			return ch >= '0' && ch <= '9' ? ch - '0' : ch >= 'a' && ch <= 'f' ? ch - 'a' + 10 : ch >= 'A' && ch <= 'F' ? ch - 'A' + 10 : -1;
+		};
+		if (s[i] == '%' && i + 2 < s.size() && hex(s[i + 1]) >= 0 && hex(s[i + 2]) >= 0) {
+			out += static_cast<char>(hex(s[i + 1]) * 16 + hex(s[i + 2]));
+			i += 2;
+		} else {
+			out += s[i];
+		}
+	}
+	return out;
+}
+
 } // namespace
+
+int cookiePalette(const std::string& header)
+{
+	// "a=b; palette=solarized%20dark; c=d"
+	size_t at = 0;
+	while (at < header.size()) {
+		const size_t end = std::min(header.find(';', at), header.size());
+		std::string pair = header.substr(at, end - at);
+		const size_t first = pair.find_first_not_of(' ');
+		pair = first == std::string::npos ? std::string() : pair.substr(first);
+		const std::string name = std::string(kCookie) + "=";
+		if (pair.compare(0, name.size(), name) == 0) {
+			const std::string value = percentDecode(pair.substr(name.size()));
+			return value.empty() || value.size() > 64 ? -1 : paletteIndex(value);
+		}
+		at = end + 1;
+	}
+	return -1;
+}
+
+bool safeBack(const std::string& back)
+{
+	if (back.empty() || back.size() > 2048 || back[0] != '/' || (back.size() > 1 && (back[1] == '/' || back[1] == '\\'))) {
+		return false;
+	}
+	for (unsigned char ch : back) {
+		if (ch < 0x20 || ch == 0x7f || ch == '\\') {
+			return false;
+		}
+	}
+	return back.compare(0, 7, "/config") != 0;
+}
 
 WebServer::WebServer(const app::Config& config, const SideSource& source, Pool* pool)
 	: config_(config), source_(source), pool_(pool)
@@ -85,13 +154,54 @@ void WebServer::loadFiles()
 			APIPP_LOG_INFO("web: %d of the 4 Sys fonts from %s%s", found, dir.c_str(), favicon_.empty() ? "" : ", and npp.ico");
 		}
 	}
-	theme_ = themeCss(config_.web, fonts);
-	site_.version = APIPP_VERSION;
-	site_.styleUrl = "/style.css?v=" + checksum(style_);
-	site_.themeUrl = "/theme.css?v=" + checksum(theme_);
-	site_.scriptUrl = "/site.js?v=" + checksum(script_);
-	site_.favicon = !favicon_.empty();
-	site_.links = config_.web.links;
+	faces_ = fonts;
+	look_ = makeLook(config_.web);
+}
+
+std::shared_ptr<const WebServer::Look> WebServer::makeLook(const app::Config::Web& web) const
+{
+	auto look = std::make_shared<Look>();
+	look->web = web;
+	look->palette = std::max(0, paletteIndex(web.palette));
+	for (int p = 0; p < paletteCount(); p++) {
+		look->themes.push_back(themeCss(web, faces_, p));
+		look->themeUrls.push_back("/theme.css?p=" + std::to_string(p) + "&v=" + checksum(look->themes.back()));
+	}
+	Site& site = look->site;
+	site.version = APIPP_VERSION;
+	site.styleUrl = "/style.css?v=" + checksum(style_);
+	site.themeUrl = look->themeUrls[static_cast<size_t>(look->palette)];
+	site.scriptUrl = "/site.js?v=" + checksum(script_);
+	site.favicon = !favicon_.empty();
+	site.frame = web.frame;
+	site.links = web.links;
+	site.defaultPalette = paletteName(look->palette);
+	return look;
+}
+
+std::shared_ptr<const WebServer::Look> WebServer::look() const
+{
+	std::lock_guard<std::mutex> guard(lookLock_);
+	return look_;
+}
+
+void WebServer::setWeb(const app::Config::Web& web)
+{
+	std::shared_ptr<const Look> look = makeLook(web);
+	std::lock_guard<std::mutex> guard(lookLock_);
+	look_ = std::move(look);
+}
+
+Site WebServer::siteFor(const httplib::Request& req, const Look& look) const
+{
+	Site site = look.site;
+	const int p = cookiePalette(req.get_header_value("Cookie"));
+	if (p >= 0) {
+		site.palette = paletteName(p);
+		site.themeUrl = look.themeUrls[static_cast<size_t>(p)];
+	}
+	site.self = safeBack(req.target) ? req.target : "/";
+	return site;
 }
 
 bool WebServer::bind(std::string& error, bool anyPort)
@@ -160,20 +270,45 @@ std::string WebServer::url() const
 void WebServer::routes()
 {
 	httplib::Server& s = *server_;
-	auto page = [this](httplib::Response& res, const Page& p) {
+	auto page = [](httplib::Response& res, const Site& site, const Page& p) {
 		res.status = p.status;
 		res.set_header("Cache-Control", "no-cache");
-		res.set_content(renderPage(site_, p), kHtml);
+		res.set_content(renderPage(site, p), kHtml);
 	};
 
-	s.Get("/", [this, page](const httplib::Request&, httplib::Response& res) { page(res, homePage(site_, side())); });
+	s.Get("/", [this, page](const httplib::Request& req, httplib::Response& res) {
+		const Site site = siteFor(req, *look());
+		page(res, site, homePage(site, side()));
+	});
 	for (const Function& f : functions()) {
 		const std::string path = f.path;
-		s.Get(path, [this, page, path](const httplib::Request&, httplib::Response& res) {
-			page(res, messagePage(site_, side(), 200, path.substr(1), path, "Not available yet: this function comes in a later version."));
+		s.Get(path, [this, page, path](const httplib::Request& req, httplib::Response& res) {
+			const Site site = siteFor(req, *look());
+			page(res, site, messagePage(site, side(), 200, path.substr(1), path,
+				"Not available yet: this function comes in a later version."));
 		});
 	}
+	// The visitor's settings: a cookie, then back to the page they were on.
+	s.Get("/config", [this, page](const httplib::Request& req, httplib::Response& res) {
+		const std::string back = req.get_param_value("back");
+		if (req.has_param("palette")) {
+			const std::string name = req.get_param_value("palette");
+			const int p = name.empty() ? -1 : paletteIndex(name);
+			if (!name.empty() && p < 0) {
+				const Site site = siteFor(req, *look());
+				page(res, site, messagePage(site, side(), 400, "config", "", "There is no palette by that name."));
+				return;
+			}
+			const std::string flags = std::string("; Path=/; SameSite=Lax; HttpOnly") + (config_.web.tlsCert.empty() ? "" : "; Secure");
+			res.set_header("Set-Cookie", p < 0 ? std::string(kCookie) + "=" + flags + "; Max-Age=0"
+				: std::string(kCookie) + "=" + percentEncode(paletteName(p)) + flags + "; Max-Age=31536000");
+		}
+		res.set_header("Cache-Control", "no-store");
+		res.set_redirect(safeBack(back) ? back : "/", 303);
+	});
 	s.Get("/search", [this, page](const httplib::Request& req, httplib::Response& res) {
+		const std::shared_ptr<const Look> look = this->look();
+		const Site site = siteFor(req, *look);
 		// The first value of each parameter.
 		std::map<std::string, std::string> params;
 		for (const auto& [k, v] : req.params) {
@@ -182,15 +317,15 @@ void WebServer::routes()
 		SearchQuery query;
 		std::string error;
 		const bool valid = parseSearch(params, query, error);
-		const size_t max = static_cast<size_t>(config_.web.searchMax);
-		const int pageSize = config_.web.searchPage;
+		const size_t max = static_cast<size_t>(look->web.searchMax);
+		const int pageSize = look->web.searchPage;
 		if (params.empty() || !valid) {
 			// The form alone (the bar's search link, or a bad request).
-			page(res, searchPage(site_, side(), query, error, nullptr, max, pageSize));
+			page(res, site, searchPage(site, side(), query, error, nullptr, max, pageSize));
 			return;
 		}
 		if (pool_ == nullptr) {
-			page(res, searchPage(site_, side(), query, "The database is not available.", nullptr, max, pageSize));
+			page(res, site, searchPage(site, side(), query, "The database is not available.", nullptr, max, pageSize));
 			return;
 		}
 		SearchResult result;
@@ -198,20 +333,21 @@ void WebServer::routes()
 			result = pool_->run([&](db::Connection& c) { return runSearch(c, query, max); });
 		} catch (const db::Error& e) {
 			APIPP_LOG_WARNING("web: search: %s", e.what());
-			Page p = searchPage(site_, side(), query, "The search failed (the database: logged). Try again later.",
+			Page p = searchPage(site, side(), query, "The search failed (the database: logged). Try again later.",
 				nullptr, max, pageSize);
 			p.status = 503;
-			page(res, p);
+			page(res, site, p);
 			return;
 		}
-		page(res, searchPage(site_, side(), query, "", &result, max, pageSize));
+		page(res, site, searchPage(site, side(), query, "", &result, max, pageSize));
 	});
-	// The pages of a level, a userlevel, a player: not there yet.
-	const std::pair<const char*, const char*> things[] = {{"level", "level"}, {"userlevel", "userlevel"}, {"player", "player"}};
-	for (const auto& [path, name] : things) {
-		const std::string what = name;
-		s.Get(std::string("/") + path + "/(\\d{1,10})", [this, page, what](const httplib::Request& req, httplib::Response& res) {
-			page(res, messagePage(site_, side(), 200, what + " " + req.matches[1].str(), "",
+	// The pages of a level, an episode, a story, a userlevel, a player: not
+	// there yet.
+	for (const char* thing : {"level", "episode", "story", "userlevel", "player"}) {
+		const std::string what = thing;
+		s.Get("/" + what + "/(\\d{1,10})", [this, page, what](const httplib::Request& req, httplib::Response& res) {
+			const Site site = siteFor(req, *look());
+			page(res, site, messagePage(site, side(), 200, what + " " + req.matches[1].str(), "",
 				"Not available yet: the " + what + "'s page comes in a later version."));
 		});
 	}
@@ -224,9 +360,17 @@ void WebServer::routes()
 		res.set_header("Cache-Control", kForever);
 		res.set_content(style_, kCss);
 	});
-	s.Get("/theme.css", [this](const httplib::Request&, httplib::Response& res) {
-		res.set_header("Cache-Control", kForever);
-		res.set_content(theme_, kCss);
+	// Each palette's theme (?p=index; none: [web] palette's).
+	s.Get("/theme.css", [this](const httplib::Request& req, httplib::Response& res) {
+		const std::shared_ptr<const Look> look = this->look();
+		const std::string p = req.get_param_value("p");
+		size_t index = static_cast<size_t>(look->palette);
+		if (!p.empty() && p.size() <= 3 && p.find_first_not_of("0123456789") == std::string::npos &&
+			static_cast<size_t>(std::stoi(p)) < look->themes.size()) {
+			index = static_cast<size_t>(std::stoi(p));
+		}
+		res.set_header("Cache-Control", req.has_param("v") ? kForever : "no-cache");
+		res.set_content(look->themes[index], kCss);
 	});
 	for (int i = 0; i < 4; i++) {
 		if (!fonts_[i].empty()) {
@@ -244,15 +388,16 @@ void WebServer::routes()
 	}
 
 	// Errors with no page of their own: one in the layout.
-	s.set_error_handler([this, page](const httplib::Request&, httplib::Response& res) {
+	s.set_error_handler([this, page](const httplib::Request& req, httplib::Response& res) {
 		if (!res.body.empty()) {
 			return httplib::Server::HandlerResponse::Unhandled;
 		}
 		const int status = res.status;
+		const Site site = siteFor(req, *look());
 		if (status == 404) {
-			page(res, messagePage(site_, side(), 404, "not found", "", "There is no page at this address."));
+			page(res, site, messagePage(site, side(), 404, "not found", "", "There is no page at this address."));
 		} else {
-			page(res, messagePage(site_, side(), status, "error", "",
+			page(res, site, messagePage(site, side(), status, "error", "",
 				"The request failed (HTTP " + std::to_string(status) + ")."));
 		}
 		res.status = status;

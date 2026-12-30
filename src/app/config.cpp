@@ -1,5 +1,6 @@
 #include "config.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <optional>
@@ -8,6 +9,7 @@
 
 #include <toml++/toml.hpp>
 
+#include "app/toml_edit.h"
 #include "web/palettes.h"
 
 namespace app {
@@ -101,26 +103,6 @@ public:
 			} else {
 				fail(key, "a SteamID64");
 			}
-		}
-	}
-	// A secret: the value itself, or the environment variable `key`_env
-	// names (which wins when it is set).
-	void secret(const char* key, std::string& out)
-	{
-		string(key, out);
-		std::string variable;
-		const std::string envKey = std::string(key) + "_env";
-		known_.insert(envKey);
-		if (const toml::node* node = find(envKey.c_str())) {
-			if (auto v = node->value<std::string>()) {
-				variable = *v;
-			} else {
-				fail(envKey.c_str(), "a string");
-			}
-		}
-		const std::string value = environment(variable);
-		if (!value.empty()) {
-			out = value;
 		}
 	}
 	// A sub-table of strings, any keys.
@@ -231,19 +213,314 @@ private:
 
 } // namespace
 
-bool loadConfig(const std::string& path, Config& config, std::string& error)
+namespace {
+
+#define APIPP_AT(member) [](Config& c) -> void* { return &c.member; }
+
+const double kWeek = 86400 * 7;
+
+// (Secrets: the value itself, or the environment variable their _env key
+// names, which wins when it is set: loadConfigText resolves them.)
+const std::vector<Field> kFields = {
+	{"general", "ngine", FieldType::String, 0, 0, Live::Restart, APIPP_AT(general.ngine)},
+
+	{"database", "host", FieldType::String, 0, 0, Live::Restart, APIPP_AT(database.host)},
+	{"database", "port", FieldType::Integer, 1, 65535, Live::Restart, APIPP_AT(database.port)},
+	{"database", "socket", FieldType::String, 0, 0, Live::Restart, APIPP_AT(database.socket)},
+	{"database", "user", FieldType::String, 0, 0, Live::Restart, APIPP_AT(database.user)},
+	{"database", "password", FieldType::Secret, 0, 0, Live::Restart, APIPP_AT(database.password)},
+	{"database", "password_env", FieldType::String, 0, 0, Live::Restart, APIPP_AT(database.passwordEnv)},
+	{"database", "name", FieldType::String, 0, 0, Live::Restart, APIPP_AT(database.database)},
+
+	{"steam", "steam_id", FieldType::SteamId, 0, 0, Live::Restart, APIPP_AT(steam.steamId)},
+	{"steam", "username", FieldType::Secret, 0, 0, Live::Restart, APIPP_AT(steam.username)},
+	{"steam", "username_env", FieldType::String, 0, 0, Live::Restart, APIPP_AT(steam.usernameEnv)},
+	{"steam", "password", FieldType::Secret, 0, 0, Live::Restart, APIPP_AT(steam.password)},
+	{"steam", "password_env", FieldType::String, 0, 0, Live::Restart, APIPP_AT(steam.passwordEnv)},
+	{"steam", "refresh_token", FieldType::Secret, 0, 0, Live::Restart, APIPP_AT(steam.refreshToken)},
+	{"steam", "refresh_token_env", FieldType::String, 0, 0, Live::Restart, APIPP_AT(steam.refreshTokenEnv)},
+	{"steam", "token_file", FieldType::String, 0, 0, Live::Restart, APIPP_AT(steam.tokenFile)},
+	{"steam", "guard_file", FieldType::String, 0, 0, Live::Restart, APIPP_AT(steam.guardFile)},
+	{"steam", "ownership_file", FieldType::String, 0, 0, Live::Restart, APIPP_AT(steam.ownershipFile)},
+
+	{"log", "path", FieldType::String, 0, 0, Live::Restart, APIPP_AT(log.path)},
+	{"log", "level", FieldType::String, 0, 0, Live::Log, APIPP_AT(log.level)},
+	{"log", "console_level", FieldType::String, 0, 0, Live::Log, APIPP_AT(log.consoleLevel)},
+	{"log", "append", FieldType::Boolean, 0, 0, Live::Restart, APIPP_AT(log.append)},
+
+	{"server", "url", FieldType::String, 0, 0, Live::Restart, APIPP_AT(server.url)},
+	{"server", "endpoint", FieldType::String, 0, 0, Live::Restart, APIPP_AT(server.endpoint)},
+	{"server", "timeout", FieldType::Integer, 1, 3600, Live::Restart, APIPP_AT(server.timeout)},
+	{"server", "retries", FieldType::Integer, 0, 100, Live::Restart, APIPP_AT(server.retries)},
+	{"server", "retry_delay", FieldType::Integer, 0, 3600, Live::Restart, APIPP_AT(server.retryDelay)},
+	{"server", "paths", FieldType::StringMap, 0, 0, Live::Restart, APIPP_AT(server.paths)},
+
+	{"userlevels", "newest_interval", FieldType::Integer, -1, kWeek, Live::Pipeline, APIPP_AT(userlevels.newestInterval)},
+	{"userlevels", "sweep_interval", FieldType::Integer, -1, kWeek, Live::Pipeline, APIPP_AT(userlevels.sweepInterval)},
+	{"userlevels", "first_id", FieldType::Unsigned, 0, 0x7fffffff, Live::Restart, APIPP_AT(userlevels.firstId)},
+
+	{"scores", "campaign_interval", FieldType::Integer, -1, kWeek, Live::Pipeline, APIPP_AT(scores.campaignInterval)},
+	{"scores", "userlevel_interval", FieldType::Integer, -1, kWeek, Live::Pipeline, APIPP_AT(scores.userlevelInterval)},
+	{"scores", "replay_interval", FieldType::Integer, -1, kWeek, Live::Pipeline, APIPP_AT(scores.replayInterval)},
+	{"scores", "replay_retry_interval", FieldType::Integer, -1, 86400 * 365, Live::Pipeline,
+		APIPP_AT(scores.replayRetryInterval)},
+
+	{"network", "rate_window", FieldType::Seconds, 10, 86400, Live::Network, APIPP_AT(network.rateWindow)},
+	{"network", "report_refresh", FieldType::Seconds, 0.1, 3600, Live::Network, APIPP_AT(network.reportRefresh)},
+	{"network", "color", FieldType::Boolean, 0, 0, Live::Network, APIPP_AT(network.color)},
+
+	{"web", "enabled", FieldType::Boolean, 0, 0, Live::Restart, APIPP_AT(web.enabled)},
+	{"web", "address", FieldType::String, 0, 0, Live::Restart, APIPP_AT(web.address)},
+	{"web", "port", FieldType::Integer, 0, 65535, Live::Restart, APIPP_AT(web.port)},
+	{"web", "tls_cert", FieldType::String, 0, 0, Live::Restart, APIPP_AT(web.tlsCert)},
+	{"web", "tls_key", FieldType::String, 0, 0, Live::Restart, APIPP_AT(web.tlsKey)},
+	{"web", "threads", FieldType::Integer, 1, 256, Live::Restart, APIPP_AT(web.threads)},
+	{"web", "game_dir", FieldType::String, 0, 0, Live::Restart, APIPP_AT(web.gameDir)},
+	{"web", "latest_scores", FieldType::Integer, 0, 100, Live::Web, APIPP_AT(web.latestScores)},
+	{"web", "latest_top", FieldType::Integer, 0, 1000000, Live::Web, APIPP_AT(web.latestTop)},
+	{"web", "latest_userlevels", FieldType::Integer, 0, 100, Live::Web, APIPP_AT(web.latestUserlevels)},
+	{"web", "latest_refresh", FieldType::Seconds, 1, 86400, Live::Web, APIPP_AT(web.latestRefresh)},
+	{"web", "stats_refresh", FieldType::Seconds, 1, 86400, Live::Web, APIPP_AT(web.statsRefresh)},
+	{"web", "search_max", FieldType::Integer, 1, 10000, Live::Web, APIPP_AT(web.searchMax)},
+	{"web", "search_page", FieldType::Integer, 10, 100, Live::Web, APIPP_AT(web.searchPage)},
+	{"web", "palette", FieldType::String, 0, 0, Live::Web, APIPP_AT(web.palette)},
+	{"web", "frame", FieldType::Boolean, 0, 0, Live::Web, APIPP_AT(web.frame)},
+	{"web", "links", FieldType::Links, 0, 0, Live::Web, APIPP_AT(web.links)},
+
+	{"web.colors", "background", FieldType::Colour, 0, 0, Live::Web, APIPP_AT(web.colors.background)},
+	{"web.colors", "solid", FieldType::Colour, 0, 0, Live::Web, APIPP_AT(web.colors.solid)},
+	{"web.colors", "border", FieldType::Colour, 0, 0, Live::Web, APIPP_AT(web.colors.border)},
+	{"web.colors", "text", FieldType::Colour, 0, 0, Live::Web, APIPP_AT(web.colors.text)},
+	{"web.colors", "link", FieldType::Colour, 0, 0, Live::Web, APIPP_AT(web.colors.link)},
+	{"web.colors", "solid_text", FieldType::Colour, 0, 0, Live::Web, APIPP_AT(web.colors.solidText)},
+	{"web.colors", "solid_link", FieldType::Colour, 0, 0, Live::Web, APIPP_AT(web.colors.solidLink)},
+};
+
+#undef APIPP_AT
+
+const char* const kSections[] = {"general", "database", "steam", "log", "server", "userlevels", "scores", "network", "web",
+	"web.colors"};
+
+template <typename T>
+T& as(const Field& f, Config& c)
+{
+	return *static_cast<T*>(f.at(c));
+}
+
+template <typename T>
+const T& as(const Field& f, const Config& c)
+{
+	return *static_cast<const T*>(f.at(const_cast<Config&>(c)));
+}
+
+void readOne(Section& s, const Field& f, Config& c)
+{
+	switch (f.type) {
+	case FieldType::String:
+	case FieldType::Secret:
+		s.string(f.key, as<std::string>(f, c));
+		break;
+	case FieldType::Integer:
+		s.integer(f.key, as<int>(f, c), static_cast<long long>(f.low), static_cast<long long>(f.high));
+		break;
+	case FieldType::Unsigned:
+		s.unsignedInteger(f.key, as<unsigned int>(f, c));
+		break;
+	case FieldType::Seconds:
+		s.seconds(f.key, as<double>(f, c), f.low, f.high);
+		break;
+	case FieldType::Boolean:
+		s.boolean(f.key, as<bool>(f, c));
+		break;
+	case FieldType::SteamId:
+		s.steamId(f.key, as<uint64_t>(f, c));
+		break;
+	case FieldType::StringMap:
+		s.stringMap(f.key, as<std::map<std::string, std::string>>(f, c));
+		break;
+	case FieldType::Colour:
+		s.colour(f.key, as<Config::Web::Colour>(f, c));
+		break;
+	case FieldType::Links:
+		s.links(f.key, as<std::vector<Config::Web::Link>>(f, c));
+		break;
+	}
+}
+
+} // namespace
+
+std::string tomlString(const std::string& s)
+{
+	std::string out = "\"";
+	for (unsigned char ch : s) {
+		switch (ch) {
+		case '"': out += "\\\""; break;
+		case '\\': out += "\\\\"; break;
+		case '\b': out += "\\b"; break;
+		case '\t': out += "\\t"; break;
+		case '\n': out += "\\n"; break;
+		case '\f': out += "\\f"; break;
+		case '\r': out += "\\r"; break;
+		default:
+			if (ch < 0x20 || ch == 0x7f) {
+				char hex[8];
+				std::snprintf(hex, sizeof hex, "\\u%04x", ch);
+				out += hex;
+			} else {
+				out += static_cast<char>(ch);
+			}
+		}
+	}
+	return out + "\"";
+}
+
+const std::vector<Field>& configFields() { return kFields; }
+
+const Field* findField(const std::string& name)
+{
+	for (const Field& f : kFields) {
+		if (f.name() == name) {
+			return &f;
+		}
+	}
+	return nullptr;
+}
+
+std::string fieldValue(const Field& f, const Config& c)
+{
+	switch (f.type) {
+	case FieldType::String:
+		return tomlString(as<std::string>(f, c));
+	case FieldType::Secret:
+		return std::string();
+	case FieldType::Integer:
+		return std::to_string(as<int>(f, c));
+	case FieldType::Unsigned:
+		return std::to_string(as<unsigned int>(f, c));
+	case FieldType::Seconds: {
+		char text[32];
+		std::snprintf(text, sizeof text, "%.15g", as<double>(f, c));
+		return text;
+	}
+	case FieldType::Boolean:
+		return as<bool>(f, c) ? "true" : "false";
+	case FieldType::SteamId:
+		return std::to_string(as<uint64_t>(f, c));
+	case FieldType::StringMap: {
+		const auto& m = as<std::map<std::string, std::string>>(f, c);
+		if (m.empty()) {
+			return "{}";
+		}
+		std::string out = "{ ";
+		for (const auto& [k, v] : m) {
+			out += (out.size() > 2 ? ", " : "") + tomlKey(k) + " = " + tomlString(v);
+		}
+		return out + " }";
+	}
+	case FieldType::Colour: {
+		const auto& colour = as<Config::Web::Colour>(f, c);
+		return "[" + tomlString(colour.swatch) + ", " + std::to_string(colour.index) + "]";
+	}
+	case FieldType::Links: {
+		std::string out = "[";
+		for (const Config::Web::Link& l : as<std::vector<Config::Web::Link>>(f, c)) {
+			out += (out.size() > 1 ? ", " : "") + std::string("{ name = ") + tomlString(l.name) + ", url = " + tomlString(l.url) + " }";
+		}
+		return out + "]";
+	}
+	}
+	return std::string();
+}
+
+bool sameValue(const Field& f, const Config& a, const Config& b)
+{
+	if (f.type == FieldType::Secret) {
+		return as<std::string>(f, a) == as<std::string>(f, b);
+	}
+	return fieldValue(f, a) == fieldValue(f, b);
+}
+
+void copyField(const Field& f, Config& to, const Config& from)
+{
+	switch (f.type) {
+	case FieldType::String:
+	case FieldType::Secret:
+		as<std::string>(f, to) = as<std::string>(f, from);
+		break;
+	case FieldType::Integer:
+		as<int>(f, to) = as<int>(f, from);
+		break;
+	case FieldType::Unsigned:
+		as<unsigned int>(f, to) = as<unsigned int>(f, from);
+		break;
+	case FieldType::Seconds:
+		as<double>(f, to) = as<double>(f, from);
+		break;
+	case FieldType::Boolean:
+		as<bool>(f, to) = as<bool>(f, from);
+		break;
+	case FieldType::SteamId:
+		as<uint64_t>(f, to) = as<uint64_t>(f, from);
+		break;
+	case FieldType::StringMap:
+		as<std::map<std::string, std::string>>(f, to) = as<std::map<std::string, std::string>>(f, from);
+		break;
+	case FieldType::Colour:
+		as<Config::Web::Colour>(f, to) = as<Config::Web::Colour>(f, from);
+		break;
+	case FieldType::Links:
+		as<std::vector<Config::Web::Link>>(f, to) = as<std::vector<Config::Web::Link>>(f, from);
+		break;
+	}
+}
+
+bool readField(const Field& f, const std::string& literal, Config& config, std::string& error)
 {
 	toml::table root;
 	try {
-		root = toml::parse_file(path);
+		root = toml::parse(tomlKey(f.key) + " = " + literal + "\n");
 	} catch (const toml::parse_error& e) {
-		std::ostringstream text;
-		text << path << ":" << e.source().begin.line << ":" << e.source().begin.column << ": " << e.description();
-		error = text.str();
+		error = f.name() + ": not a TOML value: " + std::string(e.description());
 		return false;
 	}
 	error.clear();
-	static const char* const kSections[] = {"general", "database", "steam", "log", "server", "userlevels", "scores", "network", "web"};
+	if (f.type == FieldType::StringMap) {
+		as<std::map<std::string, std::string>>(f, config).clear(); // (a whole new table)
+	}
+	Section s(&root, f.section, error);
+	readOne(s, f, config);
+	return error.empty();
+}
+
+bool loadConfig(const std::string& path, Config& config, std::string& error)
+{
+	std::FILE* file = std::fopen(path.c_str(), "rb");
+	if (file == nullptr) {
+		error = path + ": cannot open the file";
+		return false;
+	}
+	std::string text;
+	char buffer[65536];
+	size_t n;
+	while ((n = std::fread(buffer, 1, sizeof buffer, file)) > 0) {
+		text.append(buffer, n);
+	}
+	std::fclose(file);
+	return loadConfigText(text, path, config, error);
+}
+
+bool loadConfigText(const std::string& text, const std::string& path, Config& config, std::string& error)
+{
+	toml::table root;
+	try {
+		root = toml::parse(text, path);
+	} catch (const toml::parse_error& e) {
+		std::ostringstream message;
+		message << path << ":" << e.source().begin.line << ":" << e.source().begin.column << ": " << e.description();
+		error = message.str();
+		return false;
+	}
+	error.clear();
 	for (const auto& [k, v] : root) {
 		bool known = false;
 		for (const char* s : kSections) {
@@ -254,98 +531,43 @@ bool loadConfig(const std::string& path, Config& config, std::string& error)
 			return false;
 		}
 	}
-	auto table = [&root](const char* name) { return root[name].as_table(); };
-
-	Section general(table("general"), "general", error);
-	general.string("ngine", config.general.ngine);
-	general.finish();
-
-	Section database(table("database"), "database", error);
-	database.string("host", config.database.host);
-	database.integer("port", config.database.port, 1, 65535);
-	database.string("socket", config.database.socket);
-	database.string("user", config.database.user);
-	database.secret("password", config.database.password);
-	database.string("name", config.database.database);
-	database.finish();
-
-	Section steam(table("steam"), "steam", error);
-	steam.steamId("steam_id", config.steam.steamId);
-	steam.secret("username", config.steam.username);
-	steam.secret("password", config.steam.password);
-	steam.secret("refresh_token", config.steam.refreshToken);
-	steam.string("token_file", config.steam.tokenFile);
-	steam.string("guard_file", config.steam.guardFile);
-	steam.string("ownership_file", config.steam.ownershipFile);
-	steam.finish();
-
-	Section log(table("log"), "log", error);
-	log.string("path", config.log.path);
-	log.string("level", config.log.level);
-	log.string("console_level", config.log.consoleLevel);
-	log.boolean("append", config.log.append);
-	log.finish();
-
-	Section server(table("server"), "server", error);
-	server.string("url", config.server.url);
-	server.string("endpoint", config.server.endpoint);
-	server.integer("timeout", config.server.timeout, 1, 3600);
-	server.integer("retries", config.server.retries, 0, 100);
-	server.integer("retry_delay", config.server.retryDelay, 0, 3600);
-	server.stringMap("paths", config.server.paths);
-	server.finish();
-
-	Section userlevels(table("userlevels"), "userlevels", error);
-	userlevels.integer("newest_interval", config.userlevels.newestInterval, -1, 86400 * 7);
-	userlevels.integer("sweep_interval", config.userlevels.sweepInterval, -1, 86400 * 7);
-	userlevels.unsignedInteger("first_id", config.userlevels.firstId);
-	userlevels.finish();
-
-	Section scores(table("scores"), "scores", error);
-	scores.integer("campaign_interval", config.scores.campaignInterval, -1, 86400 * 7);
-	scores.integer("userlevel_interval", config.scores.userlevelInterval, -1, 86400 * 7);
-	scores.integer("replay_interval", config.scores.replayInterval, -1, 86400 * 7);
-	scores.integer("replay_retry_interval", config.scores.replayRetryInterval, -1, 86400 * 365);
-	scores.finish();
-
-	Section network(table("network"), "network", error);
-	network.seconds("rate_window", config.network.rateWindow, 10, 86400);
-	network.seconds("report_refresh", config.network.reportRefresh, 0.1, 3600);
-	network.boolean("color", config.network.color);
-	network.finish();
-
-	Section web(table("web"), "web", error);
-	web.boolean("enabled", config.web.enabled);
-	web.string("address", config.web.address);
-	web.integer("port", config.web.port, 0, 65535);
-	web.string("tls_cert", config.web.tlsCert);
-	web.string("tls_key", config.web.tlsKey);
-	web.integer("threads", config.web.threads, 1, 256);
-	web.string("game_dir", config.web.gameDir);
-	web.integer("latest_scores", config.web.latestScores, 0, 100);
-	web.integer("latest_top", config.web.latestTop, 0, 1000000);
-	web.integer("latest_userlevels", config.web.latestUserlevels, 0, 100);
-	web.seconds("latest_refresh", config.web.latestRefresh, 1, 86400);
-	web.seconds("stats_refresh", config.web.statsRefresh, 1, 86400);
-	web.integer("search_max", config.web.searchMax, 1, 10000);
-	web.integer("search_page", config.web.searchPage, 10, 100);
-	web.string("palette", config.web.palette);
-	web.links("links", config.web.links);
-	Section colors(web.subtable("colors"), "web.colors", error);
-	web.finish();
-	Config::Web::Colours& c = config.web.colors;
-	colors.colour("background", c.background);
-	colors.colour("solid", c.solid);
-	colors.colour("border", c.border);
-	colors.colour("text", c.text);
-	colors.colour("link", c.link);
-	colors.colour("solid_text", c.solidText);
-	colors.colour("solid_link", c.solidLink);
-	colors.finish();
-
+	// Each section: its fields, its sub-sections (as keys), the keys it does
+	// not know.
+	for (const std::string section : kSections) {
+		const toml::table* table = &root;
+		size_t from = 0;
+		while (table != nullptr && from <= section.size()) {
+			const size_t dot = std::min(section.find('.', from), section.size());
+			const toml::node* node = table->get(section.substr(from, dot - from));
+			table = node == nullptr ? nullptr : node->as_table();
+			from = dot + 1;
+		}
+		Section s(table, section, error);
+		for (const Field& f : kFields) {
+			if (section == f.section) {
+				readOne(s, f, config);
+			}
+		}
+		for (const std::string child : kSections) {
+			if (child.size() > section.size() && child.compare(0, section.size() + 1, section + ".") == 0 &&
+				child.find('.', section.size() + 1) == std::string::npos) {
+				s.subtable(child.substr(section.size() + 1).c_str());
+			}
+		}
+		s.finish();
+	}
 	if (!error.empty()) {
 		error = path + ": " + error;
 		return false;
+	}
+	const std::pair<const std::string*, std::string*> secrets[] = {{&config.database.passwordEnv, &config.database.password},
+		{&config.steam.usernameEnv, &config.steam.username}, {&config.steam.passwordEnv, &config.steam.password},
+		{&config.steam.refreshTokenEnv, &config.steam.refreshToken}};
+	for (const auto& [variable, value] : secrets) {
+		const std::string v = environment(*variable);
+		if (!v.empty()) {
+			*value = v;
+		}
 	}
 	static const char* const kLevels[] = {"error", "warning", "info", "debug"};
 	bool levelOk = false, consoleOk = config.log.consoleLevel == "none";
@@ -361,6 +583,7 @@ bool loadConfig(const std::string& path, Config& config, std::string& error)
 		error = path + ": [web] palette: no palette \"" + config.web.palette + "\" (the game's palette names)";
 		return false;
 	}
+	const Config::Web::Colours& c = config.web.colors;
 	const std::pair<const char*, const Config::Web::Colour*> colours[] = {{"background", &c.background},
 		{"solid", &c.solid}, {"border", &c.border}, {"text", &c.text}, {"link", &c.link},
 		{"solid_text", &c.solidText}, {"solid_link", &c.solidLink}};
@@ -397,5 +620,4 @@ bool loadConfig(const std::string& path, Config& config, std::string& error)
 	}
 	return true;
 }
-
 } // namespace app

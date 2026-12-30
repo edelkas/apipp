@@ -26,6 +26,7 @@
 
 #include "app/log.h"
 #include "app/network_report.h"
+#include "app/settings.h"
 #include "app/steam_account.h"
 #include "pipeline/pipeline.h"
 #include "gameside/traffic.h"
@@ -70,7 +71,87 @@ const char* const kHelp =
 	"Commands:\n"
 	"  help     this list\n"
 	"  network  the server figures, the latest requests and the next ones, live (any key: back)\n"
+	"  config [NAME [VALUE] | NAME --reset]\n"
+	"           the settings (all, a section's, or one); with a value, the setting changed in the\n"
+	"           config file and, where it can be, here at once (the others at the next start)\n"
 	"  quit     stop (Ctrl+C too): the request in flight ends, and what was fetched is stored\n";
+
+std::string trimmed(const std::string& s);
+
+// What this start runs with, and the parts a live setting goes to.
+struct Running {
+	std::string path; // the config file
+	Config config;    // the settings in use (the file's, start's options, and live changes)
+	pipeline::Pipeline& pipeline;
+	web::WebServer* server;
+	web::DatabaseSide* side;
+};
+
+// A live setting's new value, to the part that uses it.
+void applyLive(Running& r, const Field& f, const Config& fresh)
+{
+	copyField(f, r.config, fresh);
+	switch (f.live) {
+	case Live::Restart:
+		break;
+	case Live::Log:
+		log::setLevels(log::parseLevel(r.config.log.level), log::parseLevel(r.config.log.consoleLevel));
+		break;
+	case Live::Pipeline:
+		r.pipeline.setIntervals(r.config.userlevels, r.config.scores);
+		break;
+	case Live::Network:
+		gameside::setTrafficWindow(r.config.network.rateWindow);
+		break;
+	case Live::Web:
+		if (r.server != nullptr) {
+			r.server->setWeb(r.config.web);
+		}
+		if (r.side != nullptr) {
+			r.side->setWeb(r.config.web);
+		}
+		break;
+	}
+}
+
+// config at the prompt: "config", "config web", "config web.palette
+// midnight", "config web.palette --reset".
+void configAtPrompt(Running& r, const std::string& args)
+{
+	const size_t space = args.find_first_of(" \t");
+	const std::string name = args.substr(0, space);
+	const std::string value = space == std::string::npos ? std::string() : trimmed(args.substr(space));
+	std::string error;
+	if (value.empty()) {
+		std::string out;
+		if (!describeSettings(r.path, name, &r.config, out, error)) {
+			std::printf("config: %s\n", error.c_str());
+			return;
+		}
+		std::printf("%s", out.c_str());
+		return;
+	}
+	SettingChange change;
+	if (!changeSetting(r.path, name, value == "--reset" ? nullptr : &value, change, error)) {
+		std::printf("config: %s\n", error.c_str());
+		return;
+	}
+	const Setting& s = change.setting;
+	std::printf("%s\n", change.message.c_str());
+	// (Compared with what runs: the file may have had it already.)
+	Config probe = r.config;
+	copyField(*s.field, probe, change.fresh);
+	if (sameValue(*s.field, probe, r.config)) {
+		return;
+	}
+	if (s.field->live == Live::Restart) {
+		std::printf("It takes effect when apipp starts again.\n");
+		return;
+	}
+	applyLive(r, *s.field, change.fresh);
+	APIPP_LOG_INFO("config: %s = %s (at the prompt)", s.name().c_str(), fieldValue(*s.field, r.config).c_str());
+	std::printf("In effect now.\n");
+}
 
 // The lines typed at the prompt, read on a thread of their own. Not through
 // stdio: a read blocked in std::getline holds stdin's lock, and exit()
@@ -301,8 +382,9 @@ void showNetwork(const pipeline::Pipeline& p, const Config& config, const std::s
 }
 
 // The prompt, until quit, Ctrl+C, or the pipeline stopping by itself.
-void runPrompt(const pipeline::Pipeline& p, const Config& config)
+void runPrompt(Running& r)
 {
+	const pipeline::Pipeline& p = r.pipeline;
 	auto input = std::make_shared<Input>();
 	std::thread reader([input] { readInput(input); });
 	struct Finish {
@@ -346,7 +428,9 @@ void runPrompt(const pipeline::Pipeline& p, const Config& config)
 			if (command == "help") {
 				std::printf("%s", kHelp);
 			} else if (command == "network") {
-				showNetwork(p, config, input);
+				showNetwork(p, r.config, input);
+			} else if (command == "config" || command.compare(0, 7, "config ") == 0 || command.compare(0, 7, "config\t") == 0) {
+				configAtPrompt(r, trimmed(command.substr(6)));
 			} else if (!command.empty()) {
 				std::printf("Unknown command \"%s\": type help for the list.\n", command.c_str());
 			}
@@ -364,7 +448,7 @@ void runPrompt(const pipeline::Pipeline& p, const Config& config)
 
 } // namespace
 
-int startPipeline(const Config& config, bool background)
+int startPipeline(const Config& config, const std::string& configPath, bool background)
 {
 	auto refuse = [background](const std::string& why) {
 		APIPP_LOG_ERROR("start: %s", why.c_str());
@@ -416,7 +500,8 @@ int startPipeline(const Config& config, bool background)
 	} else {
 		std::printf("API++ %s keeps the database %s up to date:\n%s\n%s\nType help for the commands.\n", APIPP_VERSION,
 			config.database.database.c_str(), plan.c_str(), webLine.c_str());
-		runPrompt(p, config);
+		Running running{configPath, config, p, server.get(), side.get()};
+		runPrompt(running);
 		std::printf("Stopping: the request in flight ends, then what was fetched is stored...\n");
 	}
 	if (server) {

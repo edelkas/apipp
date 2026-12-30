@@ -22,15 +22,19 @@ struct Config {
 		int port = 3306;
 		std::string socket;             // a Unix socket or Windows named pipe instead of TCP (optional)
 		std::string user = "apipp";
-		std::string password;           // or password_env
+		std::string password;           // or the variable password_env names
+		std::string passwordEnv;
 		std::string database = "apipp";
 	} database;
 
 	struct Steam {
 		uint64_t steamId = 0;           // 0: the account the login gives (else they must match)
-		std::string username;           // or username_env
-		std::string password;           // or password_env
-		std::string refreshToken;       // or refresh_token_env; skips the password login
+		std::string username;           // or the variable username_env names
+		std::string usernameEnv;
+		std::string password;           // or password_env's
+		std::string passwordEnv;
+		std::string refreshToken;       // or refresh_token_env's; skips the password login
+		std::string refreshTokenEnv;
 		std::string tokenFile;          // where the password login's refresh token is kept (0600); optional
 		std::string guardFile;          // Steam Guard's machine token (0600); optional
 		std::string ownershipFile;      // the app ownership ticket, reused for weeks (0600); optional
@@ -93,7 +97,8 @@ struct Config {
 		double statsRefresh = 60;       // seconds between recounts of the stats
 		int searchMax = 1000;           // search results sent at most (the browser pages them)
 		int searchPage = 20;            // ... shown per page at first (10 to 100)
-		std::string palette = "vasquez";
+		std::string palette = "vasquez"; // the default; each visitor may pick another (the Config box)
+		bool frame = true;              // a frame of tiles around the pages, as around a level in play
 		// The pages' colours: a swatch and an index in it, as the game names
 		// its colours (src/web/palettes.h).
 		struct Colour {
@@ -123,8 +128,49 @@ struct Config {
 // Reads `path` into `config` (keys missing from the file keep their
 // defaults, unknown keys are an error). False with `error` set on failure.
 bool loadConfig(const std::string& path, Config& config, std::string& error);
+// The same from the file's text (`path` names it in errors).
+bool loadConfigText(const std::string& text, const std::string& path, Config& config, std::string& error);
 
 // The value of `name` in the environment, or "".
 std::string environment(const std::string& name);
+
+// -- The settings, one by one (the config command, src/app/config_command.cpp)
+
+// What a change of the setting needs while `apipp start` runs: a restart,
+// or it is taken at once by the part that uses it.
+enum class Live {
+	Restart,  // the database, the Steam account, the server, the web server's socket...
+	Log,      // the log's levels
+	Pipeline, // the tasks' intervals
+	Network,  // the network report and the rates' window
+	Web,      // what the pages show and how
+};
+
+enum class FieldType { String, Secret, Integer, Unsigned, Seconds, Boolean, SteamId, StringMap, Colour, Links };
+
+struct Field {
+	const char* section; // "web", "web.colors"
+	const char* key;     // "port"
+	FieldType type;
+	double low, high;    // Integer, Seconds: the range
+	Live live;
+	void* (*at)(Config&); // the field in a config
+	std::string name() const { return std::string(section) + "." + key; }
+};
+
+// Every setting, in the file's order (sections as in docs/config.md).
+const std::vector<Field>& configFields();
+// The setting named "section.key", or null.
+const Field* findField(const std::string& name);
+// A field's value as TOML ("8080", "\"vasquez\"", "[\"MENU\", 28]");
+// a secret's as "" (never shown).
+std::string fieldValue(const Field& f, const Config& config);
+bool sameValue(const Field& f, const Config& a, const Config& b);
+void copyField(const Field& f, Config& to, const Config& from);
+// Reads one field from TOML text (`literal`, a value as in the file) into
+// `config`, checked as loadConfig checks it alone (its type and range).
+bool readField(const Field& f, const std::string& literal, Config& config, std::string& error);
+// A TOML basic string: "a \"b\"\n".
+std::string tomlString(const std::string& s);
 
 } // namespace app

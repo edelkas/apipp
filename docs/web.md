@@ -5,6 +5,8 @@ one small script (sorting and paging search results), no frameworks, in
 the game's colours and font. The layout
 follows the classic pouet.net: the logo (home), a bar with the functions,
 then three columns of boxes, the middle one for the function's output.
+Around it all, a frame of tiles, as around a level in play
+([below](#the-frame)).
 
 ```
 apipp start [--port N] [--local] [--no-server]
@@ -33,22 +35,27 @@ chain, and the key). There is no HTTP-to-HTTPS redirect.
 | `/` | the home page: a welcome in the middle |
 | `/scores`, `/rankings`, `/levels`, `/userlevels`, `/players` | the bar's functions: not there yet (a message) |
 | `/search` | the search ([below](#search)) |
-| `/level/N`, `/userlevel/N`, `/player/N` | their pages: not there yet (a message) |
-| `/style.css`, `/theme.css`, `/site.js`, `/fonts/...`, `/favicon.ico` | the files the pages use |
+| `/level/N`, `/episode/N`, `/story/N`, `/userlevel/N`, `/player/N` | their pages: not there yet (a message) |
+| `/config?palette=NAME&back=PATH` | the visitor's palette ([below](#the-visitors-palette)), then back to the page |
+| `/style.css`, `/theme.css?p=N`, `/site.js`, `/fonts/...`, `/favicon.ico` | the files the pages use |
 | anything else | 404, in the layout |
 
 Every page has the side columns:
 
 - **Left: latest highscores**: the newest runs on the campaign's boards
-  (levels, episodes, stories; not userlevels), as player, board and rank
-  (`SI-A-00-00 4th`; ranks count from 0, as N++'s community does). Newest
+  (levels, episodes, stories; not userlevels), as player, board, rank
+  (`SI-A-00-00 4th`; ranks count from 0, as N++'s community does) and the
+  day it was archived (the time, UTC, on hover). The player links to
+  their page, the board to the level's, episode's or story's. Newest
   by replay id within each type, then by when they were archived across
   the types (the ids of different types do not compare). Only ranked runs
   (the player's best, simulated, not blacklisted), and only those ranked
   0th to 19th (`[web] latest_top`, 0 for any rank). Unfolded level runs
   are not runs anyone submitted and are left out.
-- **Left: latest userlevels**: the highest ids, with the author.
-- **Right: search**, **stats**, **links**.
+- **Left: latest userlevels**: the highest ids: the name (to the
+  userlevel's page), the author (to theirs), the day it was published.
+- **Right: search**, **config** (the visitor's palette), **stats**,
+  **links**.
 
 The stats:
 
@@ -119,13 +126,32 @@ for a userlevel text found in 1,594 names (no index helps a substring;
 pool (`[web] threads` kept at most); one the server lost is replaced and
 the search tried again once.
 
+## The visitor's palette
+
+The Config box offers the game's 123 palettes, and "default" (`[web]
+palette`). A pick goes to `/config`, which keeps it in a cookie
+(`palette`, a year; `SameSite=Lax`, `HttpOnly`, `Secure` with HTTPS) and
+sends the browser back to the page it was on (`back`, a path of this site
+only). "default" deletes the cookie, so the visitor follows `[web]
+palette` again. The pages then link that palette's `/theme.css?p=N`
+(each palette's theme is made once, with its checksum in the address).
+site.js sets the palette as soon as it is picked; without the script, a
+"set" button does. A cookie naming no palette is ignored.
+
+## The frame
+
+`[web] frame` (on by default): a frame of tiles around the pages, in the
+tiles' colour (`solid`, outlined with `border`), as thick as the top bar
+(one tile, 24 px; half on screens under 500 px). It is the body's border,
+and the body is positioned, so the game's entities can be drawn on it
+later.
+
 ## Colours
 
 Each colour is one of the game's: a swatch and an index in it, the same in
-every palette, taken from the palette `[web] palette` (`vasquez`, the
-game's default). The 123 palettes the game bakes in are built in
-(npp/rsblsb/BakedPalettes.h, synced from the reconstruction), so a choice
-of palette by the visitor can come later.
+every palette, taken from the visitor's palette, else `[web] palette`
+(`vasquez`, the game's default). The 123 palettes the game bakes in are
+built in (npp/rsblsb/BakedPalettes.h, synced from the reconstruction).
 
 | `[web.colors]` | Default | In the game | vasquez | Used for |
 |---|---|---|---|---|
@@ -140,7 +166,8 @@ of palette by the visitor can come later.
 The swatches and their sizes are the game's (src/web/palettes.h:
 `BACKGROUND` 6, `NINJA` 4, `MENU` 42, `TIME_BAR` 8, ...); `loadConfig`
 refuses an unknown palette, swatch or index. The colours reach the pages
-as CSS variables in `/theme.css`; the layout is `/style.css`
+as CSS variables in `/theme.css?p=N` (N the palette's index; without
+it, `[web] palette`'s); the layout is `/style.css`
 (web/style.css, built into apipp). Both addresses carry a checksum, so
 browsers keep them until they change.
 
@@ -163,6 +190,15 @@ allowing only the site's own files (no inline scripts or styles), `Referrer-Poli
 once; idle connections close after 5 s. DEBUG logs every request (method,
 path, status, size, the visitor's address).
 
+## Changed while start runs
+
+At `start`'s prompt, `config` changes the [web] settings marked live in
+`apipp config web` (the palette, the colours, the frame, the links, the
+lists' rows and intervals, the search's sizes) for the next request at
+once: the themes are made again, the lists read again. The others
+(address, port, TLS, threads, `game_dir`, `enabled`) wait for the next
+start ([config.md](config.md#the-config-command)).
+
 ## Checked (2026-12-29)
 
 - Windows, `start --local --port 8080` on the test database: every address
@@ -183,3 +219,11 @@ path, status, size, the visitor's address).
 - Unit tests: the palettes (the seven vasquez colours above), escaping,
   ordinals, the theme, `[web]` and its errors, and a server on a loopback
   port with figures of its own (escaping names, 404s, POST refused).
+- 0.9.0 (2026-12-30), live on the test database: the side tables' links
+  and dates; `/config` (the cookie, the way back, another site's address
+  refused, an unknown palette 400); the cookie's palette in the page and
+  its theme; `config` at the prompt turning the frame off, the rows to 3
+  and a colour to `MENU 3`, at once, then back. In headless Chrome: the
+  frame as thick as the top bar (24 px), the palette set by picking it
+  (the button hidden, the cookie, back on the same search), "default"
+  deleting the cookie; screenshots wide and narrow.

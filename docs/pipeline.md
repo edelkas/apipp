@@ -7,6 +7,7 @@ the work goes on in the background:
 |---|---|
 | `help` | the commands |
 | `network` | the server figures, the latest requests and the next ones, redrawn in place ([below](#the-network-report)); any key returns to the prompt |
+| `config [NAME [VALUE] \| NAME --reset]` | the settings, or one changed in the config file: the live ones (the intervals, the log's levels, the report's, most of [web]) take effect at once, the others at the next start ([config.md](config.md#the-config-command)) |
 | `quit` (or Ctrl+C) | stop: the request in flight ends, what was fetched is stored, the cursors are saved |
 
 `apipp start` also serves the web pages (docs/web.md: `--port N`, `--local`,

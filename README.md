@@ -33,15 +33,20 @@ official server's data. Work in progress. So far:
   game's palette colours and font, laid out like pouet.net: the latest
   highscores and userlevels, the archive's stats, links; a search of
   levels, userlevels and players with filters, sorted and paged in the
-  browser. The functions (scores, rankings, levels, userlevels, players)
-  come next.
+  browser; a palette per visitor; a frame of tiles around it all. The
+  functions (scores, rankings, levels, userlevels, players) come next.
+- **Settings from the command line** (`apipp config`, docs/config.md): any
+  setting shown or changed in the file, its comments kept; at `start`'s
+  prompt the live ones (intervals, log levels, most of the web pages')
+  take effect at once.
 
 Planned: the web functions, then a configurable HTTP API.
 
 ## Usage
 
 ```
-apipp [--config FILE] start [--daemon]      keep the database up to date (a prompt: help, network, quit)
+apipp [--config FILE] start [--daemon]      keep the database up to date (a prompt: help, network, config, quit)
+apipp [--config FILE] config [NAME [VALUE] | NAME --reset]   show the settings, or change one in the file
       [--port N] [--local] [--no-server]    and serve the web pages (docs/web.md)
 apipp [--config FILE] init                  create the database and its tables
 apipp [--config FILE] upgrade               an older database's schema to this version's

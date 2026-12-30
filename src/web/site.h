@@ -28,8 +28,11 @@ struct Stats {
 struct LatestScore {
 	uint32_t playerId = 0;
 	std::optional<std::string> player; // NULL until a name is seen
+	int type = 0;                      // the board's: 0 level, 1 episode, 2 story
+	uint32_t boardId = 0;
 	std::string board;                 // SI-A-00-00, SI-A-00, SI-00
 	unsigned int rank = 0;             // from 0
+	std::string time;                  // archived: "2026-12-30 14:05" (UTC)
 };
 
 struct LatestUserlevel {
@@ -37,6 +40,7 @@ struct LatestUserlevel {
 	std::string name;
 	uint32_t authorId = 0;
 	std::optional<std::string> author;
+	std::string time;                  // published: "2026-12-30 14:05" (UTC)
 };
 
 // What the side columns show.
@@ -47,14 +51,18 @@ struct SideData {
 	std::vector<LatestUserlevel> userlevels;
 };
 
-// The site's fixed parts.
+// The site's parts every page has, as one visit sees them.
 struct Site {
 	std::string version;          // API++'s
 	std::string styleUrl;         // /style.css?v=...
-	std::string themeUrl;         // /theme.css?v=...
+	std::string themeUrl;         // /theme.css?p=...&v=...: the visitor's palette
 	std::string scriptUrl;        // /site.js?v=...
 	bool favicon = false;
+	bool frame = false;           // the tiles around the pages ([web] frame)
 	std::vector<app::Config::Web::Link> links;
+	std::string defaultPalette;   // [web] palette
+	std::string palette;          // the visitor's own choice ("" none: the default)
+	std::string self;             // the page's address (path and query), to come back to from /config
 };
 
 // A box: a table with a title row; `rows` is its <tr> elements.
@@ -87,7 +95,7 @@ std::string escape(const std::string& text);
 // 0th, 1st, 2nd, 3rd, 4th, 11th, 21st (N++'s ranks count from 0).
 std::string ordinal(uint64_t n);
 
-// The side columns (latest runs and userlevels; search, stats and links).
+// The side columns (latest runs and userlevels; search, config, stats and links).
 void addSideBoxes(Page& page, const Site& site, const SideData& data);
 // The home page: a welcome in the middle.
 Page homePage(const Site& site, const SideData& data);
@@ -105,7 +113,8 @@ struct Fonts {
 	bool regular = false, bold = false, italic = false, boldItalic = false;
 };
 // The theme: the colours as CSS variables, and the fonts' faces. Assumes a
-// valid config (loadConfig checks the palette and the colours).
-std::string themeCss(const app::Config::Web& web, const Fonts& fonts);
+// valid config (loadConfig checks the colours); `palette` is an index
+// (paletteIndex), -1 for [web] palette.
+std::string themeCss(const app::Config::Web& web, const Fonts& fonts, int palette = -1);
 
 } // namespace web

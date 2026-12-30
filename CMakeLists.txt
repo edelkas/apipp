@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(apipp VERSION 0.8.0 LANGUAGES CXX)
+project(apipp VERSION 0.9.0 LANGUAGES CXX)
 
 # API++: a third-party API server for N++. One executable, `apipp`.
 #
@@ -194,6 +194,8 @@ add_library(apipp_core STATIC
     src/app/score_commands.cpp
     src/app/start_command.cpp
     src/app/config.cpp
+    src/app/settings.cpp
+    src/app/toml_edit.cpp
     src/app/log.cpp
     src/app/network_report.cpp
     src/app/steam_account.cpp

@@ -2,7 +2,12 @@
    faces come from /theme.css: var(--background) the page, var(--solid) the
    bars and table headers, var(--border) the lines, var(--text) and
    var(--link) on the background, var(--solid-text) and var(--solid-link)
-   on the solid colour. */
+   on the solid colour. var(--tile) is one tile: the top bar's height, and
+   the frame's ([web] frame). */
+
+:root {
+	--tile: 24px;
+}
 
 html {
 	background: var(--background);
@@ -14,6 +19,19 @@ body {
 	padding: 4px 8px 8px;
 	max-width: 1280px;
 	font: 12px/1.3 Sys, Verdana, Geneva, sans-serif;
+}
+
+/* The frame: a border of tiles around the pages, as around a level in
+   play (room for the game's entities on it later: it is the body's
+   border, the body positioned). */
+body.framed {
+	position: relative;
+	box-sizing: border-box;
+	min-height: calc(100vh - 16px);
+	margin: 8px auto;
+	padding: 6px 12px 10px;
+	border: var(--tile) solid var(--solid);
+	box-shadow: 0 0 0 1px var(--border), inset 0 0 0 1px var(--border);
 }
 
 a {
@@ -49,6 +67,9 @@ a:hover {
 }
 
 #menu {
+	box-sizing: border-box;
+	min-height: var(--tile);
+	line-height: 16px;
 	text-align: center;
 	padding: 3px 4px;
 	margin-bottom: 6px;
@@ -128,6 +149,26 @@ form.search {
 }
 
 form.search input {
+	flex: 1;
+	min-width: 0;
+}
+
+/* The Config box: a palette (site.js sets it as soon as it is picked). */
+form.config {
+	display: flex;
+	gap: 3px;
+	margin: 2px 0;
+}
+
+form.config label {
+	flex: 1;
+	display: flex;
+	gap: 6px;
+	align-items: center;
+	min-width: 0;
+}
+
+form.config select {
 	flex: 1;
 	min-width: 0;
 }
@@ -212,5 +253,14 @@ footer {
 	}
 	#middle {
 		order: -1;
+	}
+}
+
+@media (max-width: 500px) {
+	body.framed {
+		border-width: calc(var(--tile) / 2);
+		margin: 0 auto;
+		min-height: 100vh;
+		padding: 4px 6px 8px;
 	}
 }
