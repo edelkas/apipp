@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <map>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <httplib.h>
@@ -31,12 +32,15 @@
 #include "scores/answers.h"
 #include "levels/fixture.h"
 #include "levels/level_list.h"
+#include "levels/map.h"
 #include "scores/ngine.h"
 #include "scores/runs.h"
 #include "util/files.h"
 #include "util/process.h"
 #include "util/utf8.h"
+#include "web/data.h"
 #include "web/palettes.h"
+#include "web/pool.h"
 #include "web/search.h"
 #include "web/server.h"
 #include "web/site.h"
@@ -667,7 +671,7 @@ void testTomlEdit()
 	CHECK(app::tomlKey("solid_text") == "solid_text" && app::tomlKey("a b") == "\"a b\"");
 	// A key added then taken out: the text as it was (the table it brought
 	// goes with it), but for a table a comment tells of.
-	for (const std::string original : {std::string("[web]\ngame_dir = 'x'\n"), std::string("[web]\r\ngame_dir = 'x'\r\n"),
+	for (const std::string& original : {std::string("[web]\ngame_dir = 'x'\n"), std::string("[web]\r\ngame_dir = 'x'\r\n"),
 			 std::string("[web]\ngame_dir = 'x'"), std::string()}) {
 		std::string r = original;
 		CHECK(app::setTomlValue(r, {"web", "colors", "solid"}, "[\"MENU\", 1]", error) && r != original);
@@ -848,11 +852,30 @@ void testWeb()
 	CHECK(away && away->status == 303 && away->get_header_value("Location") == "/");
 	auto nope = client.Get("/config?palette=nope");
 	CHECK(nope && nope->status == 400 && nope->get_header_value("Set-Cookie").empty());
-	auto withCookie = client.Get("/episode/3", httplib::Headers{{"Cookie", "x=1; palette=Classic"}});
-	CHECK(withCookie && withCookie->status == 200 && withCookie->body.find("episode 3") != std::string::npos &&
+	auto withCookie = client.Get("/player/3", httplib::Headers{{"Cookie", "x=1; palette=Classic"}});
+	CHECK(withCookie && withCookie->status == 200 && withCookie->body.find("player 3") != std::string::npos &&
 		withCookie->body.find("/theme.css?p=" + std::to_string(classic) + "&amp;v=") != std::string::npos &&
 		withCookie->body.find("<option value=\"classic\" selected>") != std::string::npos &&
-		withCookie->body.find("name=\"back\" value=\"/episode/3\"") != std::string::npos);
+		withCookie->body.find("name=\"back\" value=\"/player/3\"") != std::string::npos);
+	// The palettes by name (case aside), the default first.
+	if (withCookie) {
+		std::vector<std::string> names;
+		const std::string& b = withCookie->body;
+		for (size_t at = b.find("<option value=\"", b.find("id=\"config-palette\"")); at != std::string::npos && at < b.find("</select>", b.find("id=\"config-palette\""));
+			 at = b.find("<option value=\"", at + 1)) {
+			names.push_back(b.substr(at + 15, b.find('"', at + 15) - at - 15));
+		}
+		auto lower = [](std::string s) {
+			std::transform(s.begin(), s.end(), s.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+			return s;
+		};
+		CHECK(names.size() == 124 && names[0].empty());
+		bool sorted = true;
+		for (size_t i = 2; i < names.size(); i++) {
+			sorted = sorted && lower(names[i - 1]) <= lower(names[i]);
+		}
+		CHECK(sorted);
+	}
 	auto classicTheme = client.Get(("/theme.css?p=" + std::to_string(classic)).c_str());
 	auto defaultTheme = client.Get("/theme.css");
 	CHECK(classicTheme && defaultTheme && classicTheme->status == 200 && classicTheme->body != defaultTheme->body &&
@@ -897,11 +920,168 @@ void testWeb()
 	CHECK(noDatabase && noDatabase->status == 400 && noDatabase->body.find("not available") != std::string::npos);
 	auto badDate = client.Get("/search?in=userlevels&from=2020-02-30");
 	CHECK(badDate && badDate->status == 400 && badDate->body.find("YYYY-MM-DD") != std::string::npos);
-	auto level = client.Get("/level/12");
-	CHECK(level && level->status == 200 && level->body.find("level 12") != std::string::npos);
+	// The boards' pages need the database (none here).
+	for (const char* path : {"/level/12", "/episode/3", "/story/0", "/userlevel/30000"}) {
+		auto board = client.Get(path);
+		CHECK(board && board->status == 503 && board->body.find("not available") != std::string::npos);
+	}
+	auto block = client.Get("/level/12/scores?from=0");
+	CHECK(block && block->status == 503);
+	auto map = client.Get("/level/12/map");
+	CHECK(map && map->status == 503);
+	auto noMap = client.Get("/episode/3/map");
+	CHECK(noMap && noMap->status == 404);
+	auto bigId = client.Get("/level/9999999999");
+	CHECK(bigId && (bigId->status == 404 || bigId->status == 503));
 	auto player = client.Get("/player/x");
 	CHECK(player && player->status == 404);
 	server.stop();
+}
+
+// A map: inflated, its entities counted, as the editor's file.
+void testMap()
+{
+	std::string block(0x4c6, '\0');
+	const std::pair<int, uint16_t> counts[] = {{0, 1}, {1, 3}, {2, 4}, {3, 1}, {4, 1}, {6, 2}, {28, 1}, {30, 2}};
+	size_t records = 0;
+	for (const auto& [type, n] : counts) {
+		std::memcpy(&block[0x476 + 2 * type], &n, 2);
+		records += n * (type == 6 ? 2u : 1u);
+	}
+	const std::string title = "a/b: \"c\"?";
+	std::memcpy(&block[0x1e], title.data(), title.size());
+	block += std::string(5 * records, '\x01');
+	std::string zlib(compressBound(static_cast<uLong>(block.size())), '\0');
+	uLongf size = static_cast<uLongf>(zlib.size());
+	compress(reinterpret_cast<Bytef*>(&zlib[0]), &size, reinterpret_cast<const Bytef*>(block.data()), static_cast<uLong>(block.size()));
+	zlib.resize(size);
+	std::string inflated, error;
+	CHECK(levels::inflateMap(zlib, inflated, error) && inflated == block);
+	CHECK(levels::describeEntities(levels::entityCounts(inflated)) ==
+		"1 ninja, 3 mines, 4 gold, 1 exit door, 1 exit switch, 2 locked doors, 1 shove thwomp, 2 other entities");
+	const std::string file = levels::editorFile(inflated);
+	uint32_t version = 0, length = 0;
+	std::memcpy(&version, file.data(), 4);
+	std::memcpy(&length, file.data() + 4, 4);
+	CHECK(version == 6 && length == file.size() && file.size() == block.size() + 8 && file.compare(8, std::string::npos, block) == 0);
+	CHECK(levels::editorFileName(title) == "a_b_ _c__" && levels::editorFileName("") == "Untitled" &&
+		levels::editorFileName("caf\xc3\xa9") == "caf\xc3\xa9");
+	// Short of its records, or no zlib at all.
+	const std::string cut = block.substr(0, block.size() - 5);
+	std::string zcut(compressBound(static_cast<uLong>(cut.size())), '\0');
+	size = static_cast<uLongf>(zcut.size());
+	compress(reinterpret_cast<Bytef*>(&zcut[0]), &size, reinterpret_cast<const Bytef*>(cut.data()), static_cast<uLong>(cut.size()));
+	zcut.resize(size);
+	CHECK(!levels::inflateMap(zcut, inflated, error) && error.find("shorter") != std::string::npos);
+	CHECK(!levels::inflateMap("not zlib", inflated, error));
+	CHECK(levels::describeEntities(levels::entityCounts(std::string(0x4c6, '\0'))).empty());
+}
+
+// A board's page and its blocks, rendered (no database).
+void testBoardPage()
+{
+	CHECK(web::scoreText(5514) == "91.900" && web::scoreText(5515) == "91.917" && web::scoreText(0) == "0.000");
+	web::Site site;
+	web::SideData side;
+	web::BoardSummary s;
+	s.board = scores::Board::Level;
+	s.id = 12;
+	s.code = "SI-A-02-02";
+	s.name = "a <level>";
+	s.parent = web::BoardLink{2, "SI-A-02", ""};
+	s.scores = 1234;
+	s.ranked = 250;
+	s.hasMap = true;
+	s.entities = "1 ninja, 2 mines";
+	std::vector<web::BoardRun> runs;
+	web::BoardRun r;
+	r.rank = 100;
+	r.tiedRank = 100;
+	r.id = 777;
+	r.playerId = 5;
+	r.player = "p<1>";
+	r.score = 5514;
+	r.ogScore = 5514;
+	r.frames = 3000;
+	r.gold = 2;
+	r.engine = "ngine 0.6.0 2026-x86";
+	r.time = "2026-12-30 10:11";
+	runs.push_back(r);
+	r.rank = 101;
+	r.tiedRank = 100; // tied
+	r.id = 4294967296ULL + 5;
+	r.parentType = 1;
+	r.parentId = 4242;
+	r.ogScore.reset();
+	runs.push_back(r);
+	r.rank = 102;
+	r.tiedRank = 102;
+	r.parentType = 0;
+	r.id = 778;
+	r.score = 5515;
+	r.ogScore = 5514; // differs
+	runs.push_back(r);
+	r.rank = 103;
+	r.tiedRank = 103;
+	r.id = 779;
+	r.score.reset();
+	r.engine.reset();
+	r.frames.reset();
+	r.gold.reset(); // archived without a replay: the server's score
+	runs.push_back(r);
+	const std::string html = web::renderPage(site, web::boardPage(site, side, s, runs, 100, 120, 20));
+	CHECK(html.find("<title>API++ :: SI-A-02-02</title>") != std::string::npos);
+	CHECK(html.find(">Level SI-A-02-02: a &lt;level&gt;</th>") != std::string::npos);
+	CHECK(html.find("<td class=\"label\">episode</td><td><a href=\"/episode/2\">SI-A-02</a>") != std::string::npos);
+	CHECK(html.find("<td class=\"label\">scores</td><td>1,234</td>") != std::string::npos);
+	CHECK(html.find("1 ninja, 2 mines") != std::string::npos && html.find("href=\"/level/12/map\" download") != std::string::npos);
+	CHECK(html.find("Leaderboard: 250 runs") != std::string::npos);
+	CHECK(html.find("data-src=\"/level/12/scores\" data-total=\"250\" data-from=\"100\" data-start=\"120\" data-block=\"100\" "
+		"data-page=\"20\"") != std::string::npos);
+	CHECK(html.find("<tr data-rank=\"100\"><td class=\"n\">100th</td><td class=\"n\">777</td><td><a href=\"/player/5\">p&lt;1&gt;</a>"
+		"</td><td class=\"n\" title=\"by ngine 0.6.0, model 2026-x86; the server&#39;s: 91.900\">91.900</td><td class=\"n\">3000</td>"
+		"<td class=\"n\">2</td><td class=\"nowrap\" title=\"2026-12-30 10:11 UTC\">2026-12-30</td></tr>") != std::string::npos);
+	CHECK(html.find("title=\"tied: the same score as the 100th\">101st</td>") != std::string::npos);
+	CHECK(html.find("title=\"part of episode run 4242: this level&#39;s part of that run, unfolded from its replay\">4242*</td>") !=
+		std::string::npos && html.find("the server&#39;s: none (an unfolded run)") != std::string::npos);
+	CHECK(html.find("the server&#39;s: 91.900 (they differ)\">91.917*</td>") != std::string::npos);
+	CHECK(html.find("title=\"the server&#39;s: not simulated (no replay)\">91.900</td><td class=\"n\"></td>") != std::string::npos);
+	// Without the script: a block per page.
+	CHECK(html.find("<a href=\"/level/12?from=0\">first</a> <a href=\"/level/12?from=0\">prev</a> <span>101-104 of 250</span> "
+		"<a href=\"/level/12?from=200\">next</a> <a href=\"/level/12?from=200\">last</a>") != std::string::npos);
+	const std::string blockHtml = web::boardBlock(runs, scores::Board::Level, 250, 100);
+	CHECK(blockHtml.find("<table data-total=\"250\" data-from=\"100\"><tbody>") == 0 &&
+		blockHtml.find("<tr data-rank=\"103\">") != std::string::npos);
+	// An episode, a story, a userlevel.
+	web::BoardSummary e;
+	e.board = scores::Board::Episode;
+	e.id = 2;
+	e.code = "SI-A-02";
+	e.parent = web::BoardLink{0, "SI-A", ""};
+	e.children = {{10, "SI-A-02-00", "x"}, {11, "SI-A-02-01", "y"}};
+	const std::string eh = web::renderPage(site, web::boardPage(site, side, e, {}, 0, 0, 20));
+	CHECK(eh.find("<a href=\"/level/10\">SI-A-02-00</a> x<br><a href=\"/level/11\">SI-A-02-01</a> y") != std::string::npos &&
+		eh.find("<td class=\"label\">story</td><td><a href=\"/story/0\">SI-A</a>") != std::string::npos &&
+		eh.find("Leaderboard: no runs ranked yet") != std::string::npos && eh.find("entities") == std::string::npos);
+	web::BoardSummary st;
+	st.board = scores::Board::Story;
+	st.code = "SI-A";
+	st.children = {{0, "SI-A-00", ""}, {1, "SI-A-01", ""}};
+	CHECK(web::renderPage(site, web::boardPage(site, side, st, {}, 0, 0, 20)).find(
+		"<a href=\"/episode/0\">SI-A-00</a>, <a href=\"/episode/1\">SI-A-01</a>") != std::string::npos);
+	web::BoardSummary u;
+	u.board = scores::Board::Userlevel;
+	u.id = 30000;
+	u.mode = 1;
+	u.name = "u";
+	u.authorId = 7;
+	u.time = "2021-05-06 07:08";
+	u.favs = 12;
+	const std::string uh = web::renderPage(site, web::boardPage(site, side, u, {}, 0, 0, 20));
+	CHECK(uh.find(">Userlevel 30000: u</th>") != std::string::npos && uh.find(">Coop<") != std::string::npos &&
+		uh.find("<a href=\"/player/7\"><span class=\"dim\">player 7</span></a>") != std::string::npos &&
+		uh.find("2021-05-06 07:08 UTC") != std::string::npos && uh.find("<td class=\"label\">favs</td><td>12</td>") != std::string::npos &&
+		uh.find("no map in the database") != std::string::npos && uh.find("label\">code") == std::string::npos);
 }
 
 // The search: its parameters, patterns, and pages (no database).
@@ -1182,6 +1362,32 @@ int main(int argc, char** argv)
 		}
 		return 0;
 	}
+	if (argc == 5 && std::strcmp(argv[1], "--serve") == 0) {
+		// For live checks of the pages: the web server alone on a config's
+		// database (no pipeline, no Steam), on 127.0.0.1:PORT for SECONDS.
+		app::Config config;
+		std::string error;
+		if (!app::loadConfig(argv[2], config, error)) {
+			std::printf("%s\n", error.c_str());
+			return 1;
+		}
+		config.web.address = "127.0.0.1";
+		config.web.port = std::atoi(argv[3]);
+		web::DatabaseSide side(config);
+		web::Pool pool(config, static_cast<size_t>(config.web.threads));
+		web::WebServer server(config, side, &pool);
+		if (!server.bind(error)) {
+			std::printf("%s\n", error.c_str());
+			return 1;
+		}
+		side.start();
+		server.start();
+		std::printf("serving at %s for %s s\n", server.url().c_str(), argv[4]);
+		std::this_thread::sleep_for(std::chrono::seconds(std::atoi(argv[4])));
+		server.stop();
+		side.stop();
+		return 0;
+	}
 	testNames();
 	testUtf8();
 	testLevelList();
@@ -1202,6 +1408,8 @@ int main(int argc, char** argv)
 	testNetworkReport();
 	testWeb();
 	testSearch();
+	testMap();
+	testBoardPage();
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures == 0 ? 0 : 1;
 }

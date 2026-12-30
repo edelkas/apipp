@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "app/config.h"
+#include "web/boards.h"
 #include "web/search.h"
 
 namespace web {
@@ -106,6 +107,19 @@ Page messagePage(const Site& site, const SideData& data, int status, const std::
 // (none when `result` is null: the form alone, or `error`).
 Page searchPage(const Site& site, const SideData& data, const SearchQuery& query, const std::string& error,
 	const SearchResult* result, size_t max, int pageSize);
+// A board's page (a level's, episode's, story's or userlevel's): the
+// summary, then the leaderboard with `runs`, the block from rank `from`;
+// the browser opens it at rank `start` (site.js pages it, asking for more
+// blocks as it needs them).
+Page boardPage(const Site& site, const SideData& data, const BoardSummary& summary, const std::vector<BoardRun>& runs,
+	uint64_t from, uint64_t start, int pageSize);
+// A block of runs for the browser: <table data-total="N" data-from="R">,
+// its rows as the page has them.
+std::string boardBlock(const std::vector<BoardRun>& runs, scores::Board board, uint64_t ranked, uint64_t from);
+// A score in 60ths as N++ shows times: "91.900".
+std::string scoreText(int sixtieths);
+// "/level/", "/episode/", "/story/", "/userlevel/".
+const char* boardPath(scores::Board board);
 std::string renderPage(const Site& site, const Page& page);
 
 // Which of the game's Sys fonts are served (/fonts/...).

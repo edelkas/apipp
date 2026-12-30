@@ -33,8 +33,10 @@ official server's data. Work in progress. So far:
   game's palette colours and font, laid out like pouet.net: the latest
   highscores and userlevels, the archive's stats, links; a search of
   levels, userlevels and players with filters, sorted and paged in the
-  browser; a palette per visitor; a frame of tiles around it all. The
-  functions (scores, rankings, levels, userlevels, players) come next.
+  browser; the boards' pages (a summary with the entities and the map for
+  the editor, then the leaderboard, paged in blocks of ranks); a palette
+  per visitor; a frame of tiles around it all. The functions (scores,
+  rankings, levels, userlevels, players) and the players' pages come next.
 - **Settings from the command line** (`apipp config`, docs/config.md): any
   setting shown or changed in the file, its comments kept; at `start`'s
   prompt the live ones (intervals, log levels, most of the web pages')

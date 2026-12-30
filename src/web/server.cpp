@@ -9,6 +9,8 @@
 #include <zlib.h>
 
 #include "app/log.h"
+#include "levels/map.h"
+#include "web/boards.h"
 #include "web/palettes.h"
 #include "web/search.h"
 
@@ -87,6 +89,24 @@ std::string percentDecode(const std::string& s)
 		}
 	}
 	return out;
+}
+
+// A number parameter (digits only, at most `most`), else `otherwise`.
+uint64_t numberParam(const httplib::Request& req, const char* name, uint64_t otherwise, uint64_t most)
+{
+	const std::string v = req.get_param_value(name);
+	if (v.empty() || v.size() > 12 || v.find_first_not_of("0123456789") != std::string::npos) {
+		return otherwise;
+	}
+	return std::min<uint64_t>(std::stoull(v), most);
+}
+
+// The id in a board's address (\\d{1,10}); false past the 32 bits ids have.
+bool boardId(const httplib::Request& req, uint32_t& id)
+{
+	const uint64_t v = std::stoull(req.matches[1].str());
+	id = static_cast<uint32_t>(v);
+	return v <= 0xffffffffULL;
 }
 
 } // namespace
@@ -341,16 +361,115 @@ void WebServer::routes()
 		}
 		page(res, site, searchPage(site, side(), query, "", &result, max, pageSize));
 	});
-	// The pages of a level, an episode, a story, a userlevel, a player: not
-	// there yet.
-	for (const char* thing : {"level", "episode", "story", "userlevel", "player"}) {
-		const std::string what = thing;
-		s.Get("/" + what + "/(\\d{1,10})", [this, page, what](const httplib::Request& req, httplib::Response& res) {
+	// The boards' pages: the summary and the leaderboard's block holding
+	// rank `from` (?from=R; site.js pages it from there).
+	for (scores::Board board : {scores::Board::Level, scores::Board::Episode, scores::Board::Story, scores::Board::Userlevel}) {
+		const std::string what = scores::boardInfo(board).name;
+		const std::string base = "/" + what + "/(\\d{1,10})";
+		s.Get(base, [this, page, board, what](const httplib::Request& req, httplib::Response& res) {
+			const std::shared_ptr<const Look> look = this->look();
+			const Site site = siteFor(req, *look);
+			uint32_t id = 0;
+			const bool valid = boardId(req, id);
+			if (pool_ == nullptr) {
+				page(res, site, messagePage(site, side(), 503, what, "", "The database is not available."));
+				return;
+			}
+			const uint64_t start = numberParam(req, "from", 0, 0xffffffffULL);
+			uint64_t from = start / kBoardBlock * kBoardBlock;
+			BoardSummary summary;
+			std::vector<BoardRun> runs;
+			bool found = false;
+			try {
+				found = valid && pool_->run([&](db::Connection& c) {
+					if (!readBoardSummary(c, board, id, summary)) {
+						return false;
+					}
+					if (summary.ranked > 0 && from >= summary.ranked) {
+						from = (summary.ranked - 1) / kBoardBlock * kBoardBlock; // (past the end: the last block)
+					}
+					runs = readBoardRuns(c, board, id, from, kBoardBlock, summary.ranked);
+					return true;
+				});
+			} catch (const db::Error& e) {
+				APIPP_LOG_WARNING("web: %s %u: %s", what.c_str(), id, e.what());
+				page(res, site, messagePage(site, side(), 503, what, "", "The database failed (logged). Try again later."));
+				return;
+			}
+			if (!found) {
+				page(res, site, messagePage(site, side(), 404, "not found", "", "There is no " + what + " " +
+					req.matches[1].str() + "."));
+				return;
+			}
+			page(res, site, boardPage(site, side(), summary, runs, from, std::min(start, std::max<uint64_t>(summary.ranked, 1) - 1),
+				look->web.searchPage));
+		});
+		// A block of the leaderboard, for site.js: ?from=R&count=N (at most a block).
+		s.Get(base + "/scores", [this, board, what](const httplib::Request& req, httplib::Response& res) {
+			uint32_t id = 0;
+			if (!boardId(req, id) || pool_ == nullptr) {
+				res.status = pool_ == nullptr ? 503 : 404;
+				res.set_content(pool_ == nullptr ? "the database is not available\n" : "no such board\n", "text/plain; charset=utf-8");
+				return;
+			}
+			const uint64_t from = numberParam(req, "from", 0, 0xffffffffULL);
+			const unsigned count = static_cast<unsigned>(std::max<uint64_t>(1, numberParam(req, "count", kBoardBlock, kBoardBlock)));
+			uint64_t ranked = 0;
+			std::vector<BoardRun> runs;
+			try {
+				runs = pool_->run([&](db::Connection& c) { return readBoardRuns(c, board, id, from, count, ranked); });
+			} catch (const db::Error& e) {
+				APIPP_LOG_WARNING("web: %s %u's runs: %s", what.c_str(), id, e.what());
+				res.status = 503;
+				res.set_content("the database failed (logged)\n", "text/plain; charset=utf-8");
+				return;
+			}
+			res.set_header("Cache-Control", "no-cache");
+			res.set_content(boardBlock(runs, board, ranked, from), kHtml);
+		});
+		if (board != scores::Board::Level && board != scores::Board::Userlevel) {
+			continue;
+		}
+		// The map as the editor's file (its levels folder).
+		s.Get(base + "/map", [this, page, board, what](const httplib::Request& req, httplib::Response& res) {
 			const Site site = siteFor(req, *look());
-			page(res, site, messagePage(site, side(), 200, what + " " + req.matches[1].str(), "",
-				"Not available yet: the " + what + "'s page comes in a later version."));
+			uint32_t id = 0;
+			if (!boardId(req, id) || pool_ == nullptr) {
+				page(res, site, messagePage(site, side(), pool_ == nullptr ? 503 : 404, "map", "",
+					pool_ == nullptr ? "The database is not available." : "There is no such map."));
+				return;
+			}
+			std::string title, zlib, block, error;
+			bool found = false;
+			try {
+				found = pool_->run([&](db::Connection& c) { return readMapTitle(c, board, id, title) && readMap(c, id, zlib); });
+			} catch (const db::Error& e) {
+				APIPP_LOG_WARNING("web: %s %u's map: %s", what.c_str(), id, e.what());
+				page(res, site, messagePage(site, side(), 503, "map", "", "The database failed (logged). Try again later."));
+				return;
+			}
+			if (!found || !levels::inflateMap(zlib, block, error)) {
+				page(res, site, messagePage(site, side(), 404, "map", "", found ? "The map does not read: " + error + "."
+					: "There is no map of " + what + " " + req.matches[1].str() + "."));
+				return;
+			}
+			// The name the editor gives the file; an ASCII one for old browsers.
+			const std::string name = levels::editorFileName(title);
+			std::string ascii;
+			for (char ch : name) {
+				ascii += static_cast<unsigned char>(ch) < 0x80 ? ch : '_';
+			}
+			res.set_header("Content-Disposition", "attachment; filename=\"" + ascii + "\"; filename*=UTF-8''" + percentEncode(name));
+			res.set_header("Cache-Control", "no-cache");
+			res.set_content(levels::editorFile(block), "application/octet-stream");
 		});
 	}
+	// A player's page: not there yet.
+	s.Get("/player/(\\d{1,10})", [this, page](const httplib::Request& req, httplib::Response& res) {
+		const Site site = siteFor(req, *look());
+		page(res, site, messagePage(site, side(), 200, "player " + req.matches[1].str(), "",
+			"Not available yet: the player's page comes in a later version."));
+	});
 	s.Get("/site.js", [this](const httplib::Request&, httplib::Response& res) {
 		res.set_header("Cache-Control", kForever);
 		res.set_content(script_, kScript);

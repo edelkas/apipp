@@ -221,6 +221,29 @@ table.results tr.columns th.desc::after {
 	content: " \25bc";
 }
 
+/* A leaderboard: by rank only (its headers do not sort). */
+table.board tr.columns th {
+	cursor: default;
+}
+
+/* A board's summary: labels, then the values. */
+table.summary td.label {
+	width: 1%;
+	white-space: nowrap;
+}
+
+a.button {
+	display: inline-block;
+	background: var(--solid);
+	color: var(--solid-link);
+	border: 1px solid var(--border);
+	padding: 0 6px;
+}
+
+a.button:hover {
+	text-decoration: none;
+}
+
 td.pager {
 	text-align: center;
 	padding: 2px 4px;

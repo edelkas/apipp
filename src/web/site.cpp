@@ -1,5 +1,8 @@
 #include "site.h"
 
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
 #include <ctime>
 
 #include "app/network_report.h"
@@ -104,8 +107,17 @@ Box configBox(const Site& site)
 	std::string palettes = "<select name=\"palette\" id=\"config-palette\" title=\"the pages' colours\">" +
 		std::string("<option value=\"\"") + (site.palette.empty() ? " selected" : "") + ">default (" +
 		escape(site.defaultPalette) + ")</option>";
+	// By name, case aside (the game's own order is its index's).
+	std::vector<std::string> names;
 	for (int p = 0; p < paletteCount(); p++) {
-		const std::string name = paletteName(p);
+		names.push_back(paletteName(p));
+	}
+	std::sort(names.begin(), names.end(), [](const std::string& a, const std::string& b) {
+		return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end(), [](char x, char y) {
+			return std::tolower(static_cast<unsigned char>(x)) < std::tolower(static_cast<unsigned char>(y));
+		});
+	});
+	for (const std::string& name : names) {
 		palettes += "<option value=\"" + escape(name) + "\"" + (name == site.palette ? " selected" : "") + ">" +
 			escape(name) + "</option>";
 	}
@@ -499,6 +511,195 @@ Page searchPage(const Site& site, const SideData& data, const SearchQuery& query
 	}
 	addSideBoxes(page, site, data);
 	return page;
+}
+
+const char* boardPath(scores::Board board)
+{
+	switch (board) {
+	case scores::Board::Level: return "/level/";
+	case scores::Board::Episode: return "/episode/";
+	case scores::Board::Story: return "/story/";
+	case scores::Board::Userlevel: return "/userlevel/";
+	}
+	return "/";
+}
+
+std::string scoreText(int sixtieths)
+{
+	char text[32];
+	std::snprintf(text, sizeof text, "%.3f", sixtieths / 60.0);
+	return text;
+}
+
+namespace {
+
+const char* const kBoardTitles[4] = {"Level", "Episode", "Story", "Userlevel"};
+const char* const kParentNames[3] = {"", "episode", "story"};
+
+std::string link(const char* path, uint32_t id, const std::string& html)
+{
+	return std::string("<a href=\"") + path + std::to_string(id) + "\">" + html + "</a>";
+}
+
+std::string field(const char* label, const std::string& html)
+{
+	return "<tr><td class=\"label\">" + std::string(label) + "</td><td>" + html + "</td></tr>\n";
+}
+
+// "ngine 0.6.0 2026-x86" as "ngine 0.6.0, model 2026-x86".
+std::string engineText(const std::string& engine)
+{
+	const size_t last = engine.rfind(' ');
+	if (engine.compare(0, 6, "ngine ") != 0 || last == std::string::npos || last < 6) {
+		return engine;
+	}
+	return engine.substr(0, last) + ", model " + engine.substr(last + 1);
+}
+
+// One run: rank, replay, player, score, frames, gold, date.
+std::string boardRow(const BoardRun& r)
+{
+	std::string html = "<tr data-rank=\"" + std::to_string(r.rank) + "\">";
+	html += r.tiedRank != r.rank
+		? "<td class=\"n\" title=\"tied: the same score as the " + ordinal(r.tiedRank) + "\">" + ordinal(r.rank) + "</td>"
+		: "<td class=\"n\">" + ordinal(r.rank) + "</td>";
+	if (r.parentType == 1 || r.parentType == 2) {
+		const std::string what = kParentNames[r.parentType];
+		html += "<td class=\"n\" title=\"" + escape("part of " + what + " run " + std::to_string(r.parentId) +
+			": this level's part of that run, unfolded from its replay") + "\">" + std::to_string(r.parentId) + "*</td>";
+	} else {
+		html += "<td class=\"n\">" + std::to_string(r.id) + "</td>";
+	}
+	html += "<td>" + playerLink(r.playerId, r.player) + "</td>";
+	// The score: ngine's, else the server's; its sources on hover.
+	std::string tip, shown;
+	bool differs = false;
+	if (r.score) {
+		shown = scoreText(*r.score);
+		tip = r.engine ? "by " + engineText(*r.engine) : std::string("by ngine");
+		differs = r.ogScore && *r.ogScore != *r.score;
+	} else if (r.ogScore) {
+		shown = scoreText(*r.ogScore);
+		tip = "the server's: not simulated (no replay)";
+	}
+	if (r.score) {
+		tip += r.ogScore ? "; the server's: " + scoreText(*r.ogScore) : std::string("; the server's: none (an unfolded run)");
+	}
+	if (differs) {
+		tip += " (they differ)";
+	}
+	html += "<td class=\"n\" title=\"" + escape(tip) + "\">" + shown + (differs ? "*" : "") + "</td>";
+	html += "<td class=\"n\">" + (r.frames ? std::to_string(*r.frames) : std::string()) + "</td>";
+	html += "<td class=\"n\">" + (r.gold ? std::to_string(*r.gold) : std::string()) + "</td>";
+	html += dateCell(r.time) + "</tr>\n";
+	return html;
+}
+
+Box summaryBox(const BoardSummary& s)
+{
+	const bool userlevel = s.board == scores::Board::Userlevel;
+	const int kind = static_cast<int>(s.board);
+	const std::string mode = s.mode >= 0 && s.mode < 3 ? kModeTitles[s.mode] : "?";
+	std::string rows = field("ID", std::to_string(s.id)) + field("mode", mode);
+	if (!userlevel) {
+		rows += field("code", escape(s.code));
+	}
+	if (s.board == scores::Board::Level || userlevel) {
+		rows += field("name", escape(s.name));
+	}
+	if (s.board == scores::Board::Level && s.parent) {
+		rows += field("episode", link("/episode/", s.parent->id, escape(s.parent->code)));
+	}
+	if (!s.children.empty()) {
+		std::string list;
+		for (const BoardLink& c : s.children) {
+			list += (list.empty() ? "" : s.board == scores::Board::Episode ? "<br>" : ", ") +
+				link(s.board == scores::Board::Episode ? "/level/" : "/episode/", c.id, escape(c.code)) +
+				(c.name.empty() ? std::string() : " " + escape(c.name));
+		}
+		rows += field(s.board == scores::Board::Episode ? "levels" : "episodes", list);
+	}
+	if (s.board == scores::Board::Episode && s.parent) {
+		rows += field("story", link("/story/", s.parent->id, escape(s.parent->code)));
+	}
+	if (userlevel) {
+		rows += field("author", playerLink(s.authorId, s.author));
+		rows += field("published", escape(s.time) + " UTC");
+		rows += field("favs", app::thousandsOf(s.favs));
+	}
+	rows += field("scores", app::thousandsOf(s.scores));
+	if (s.board == scores::Board::Level || userlevel) {
+		if (!s.hasMap) {
+			rows += field("entities", "<span class=\"dim\">no map in the database</span>");
+		} else if (!s.mapError.empty()) {
+			rows += field("entities", "<span class=\"dim\">" + escape(s.mapError) + "</span>");
+		} else {
+			rows += field("entities", s.entities.empty() ? std::string("none") : escape(s.entities));
+			rows += field("map", std::string("<a class=\"button\" href=\"") + boardPath(s.board) + std::to_string(s.id) +
+				"/map\" download>download</a> <span class=\"dim\">for the editor: its levels folder</span>");
+		}
+	}
+	const std::string title = std::string(kBoardTitles[kind]) + " " +
+		(userlevel ? std::to_string(s.id) : s.code) + (s.name.empty() ? std::string() : ": " + s.name);
+	Box b = makeBox(title, rows, 2);
+	b.cls = "form summary";
+	return b;
+}
+
+Box leaderboardBox(const BoardSummary& s, const std::vector<BoardRun>& runs, uint64_t from, uint64_t start, int pageSize)
+{
+	std::string body;
+	for (const BoardRun& r : runs) {
+		body += boardRow(r);
+	}
+	const uint64_t n = s.ranked;
+	const std::string title = n == 0 ? std::string("Leaderboard: no runs ranked yet")
+		: "Leaderboard: " + app::thousandsOf(n) + (n == 1 ? " run" : " runs");
+	// Without the script: a block per page, links to the others.
+	const std::string self = std::string(boardPath(s.board)) + std::to_string(s.id);
+	auto at = [&self](uint64_t r, const char* label, bool on) {
+		return on ? "<a href=\"" + self + "?from=" + std::to_string(r) + "\">" + label + "</a> "
+				  : std::string("<a class=\"off\">") + label + "</a> ";
+	};
+	const uint64_t last = n == 0 ? 0 : (n - 1) / kBoardBlock * kBoardBlock;
+	std::string pager = at(0, "first", from > 0) + at(from >= kBoardBlock ? from - kBoardBlock : 0, "prev", from > 0) +
+		"<span>" + (runs.empty() ? std::string("none") : app::thousandsOf(from + 1) + "-" + app::thousandsOf(from + runs.size()) +
+			" of " + app::thousandsOf(n)) + "</span> " +
+		at(from + kBoardBlock, "next", from + kBoardBlock < n) + at(last, "last", from < last);
+	Box b;
+	b.own = true;
+	b.id = "board";
+	b.cls = "results board";
+	b.rows = "<thead>\n<tr><th colspan=\"7\">" + escape(title) + "</th></tr>\n<tr class=\"columns\" data-src=\"" + self +
+		"/scores\" data-total=\"" + std::to_string(n) + "\" data-from=\"" + std::to_string(from) + "\" data-start=\"" +
+		std::to_string(start) + "\" data-block=\"" + std::to_string(kBoardBlock) + "\" data-page=\"" +
+		std::to_string(pageSize) + "\"><th>rank</th><th>replay</th><th>player</th><th>score</th><th>frames</th><th>gold</th>"
+		"<th>date</th></tr>\n</thead>\n<tbody>\n" + body + "</tbody>\n<tfoot><tr><td colspan=\"7\" class=\"bar pager\">" +
+		pager + "</td></tr></tfoot>\n";
+	return b;
+}
+
+} // namespace
+
+Page boardPage(const Site& site, const SideData& data, const BoardSummary& summary, const std::vector<BoardRun>& runs,
+	uint64_t from, uint64_t start, int pageSize)
+{
+	Page page;
+	page.title = summary.board == scores::Board::Userlevel ? "userlevel " + std::to_string(summary.id) : summary.code;
+	page.middle.push_back(summaryBox(summary));
+	page.middle.push_back(leaderboardBox(summary, runs, from, start, pageSize));
+	addSideBoxes(page, site, data);
+	return page;
+}
+
+std::string boardBlock(const std::vector<BoardRun>& runs, scores::Board, uint64_t ranked, uint64_t from)
+{
+	std::string html = "<table data-total=\"" + std::to_string(ranked) + "\" data-from=\"" + std::to_string(from) +
+		"\"><tbody>\n";
+	for (const BoardRun& r : runs) {
+		html += boardRow(r);
+	}
+	return html + "</tbody></table>\n";
 }
 
 } // namespace web

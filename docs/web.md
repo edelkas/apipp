@@ -35,7 +35,10 @@ chain, and the key). There is no HTTP-to-HTTPS redirect.
 | `/` | the home page: a welcome in the middle |
 | `/scores`, `/rankings`, `/levels`, `/userlevels`, `/players` | the bar's functions: not there yet (a message) |
 | `/search` | the search ([below](#search)) |
-| `/level/N`, `/episode/N`, `/story/N`, `/userlevel/N`, `/player/N` | their pages: not there yet (a message) |
+| `/level/N`, `/episode/N`, `/story/N`, `/userlevel/N` | the board's page ([below](#the-boards-pages)); `?from=R`: the leaderboard at rank R |
+| `/level/N/scores?from=R&count=C` (and the others') | a block of the leaderboard, for site.js |
+| `/level/N/map`, `/userlevel/N/map` | the map, as the editor's file |
+| `/player/N` | the player's page: not there yet (a message) |
 | `/config?palette=NAME&back=PATH` | the visitor's palette ([below](#the-visitors-palette)), then back to the page |
 | `/style.css`, `/theme.css?p=N`, `/site.js`, `/fonts/...`, `/favicon.ico` | the files the pages use |
 | anything else | 404, in the layout |
@@ -110,7 +113,7 @@ The tabs, per mode (`tab` values; the database's `levels.tab`):
 Results go at most `[web] search_max` (1000) at once, by id; when more
 match, the box says how many and asks to refine the search. Names link to
 the level's, userlevel's or player's page (`/level/N`, `/userlevel/N`,
-`/player/N`; not there yet), the author to theirs.
+`/player/N`; the player's not there yet), the author to theirs.
 
 In the browser (web/site.js, the only script): a click on a column's
 header sorts by it, again for the other way (equal ones stay by id); the
@@ -126,10 +129,79 @@ for a userlevel text found in 1,594 names (no index helps a substring;
 pool (`[web] threads` kept at most); one the server lost is replaced and
 the search tried again once.
 
+## The boards' pages
+
+A level's, episode's, story's or userlevel's page has two boxes in the
+middle: a summary, then the leaderboard.
+
+| Board | The summary |
+|---|---|
+| level | ID, mode, code, name, its episode (a link; none in the secret tabs), scores, entities, the map |
+| episode | ID, mode, code, its levels (links, with their names), its story (when it has one), scores |
+| story | ID, mode, code, its episodes (links), scores |
+| userlevel | ID, mode, name, author (a link), published (date and time, UTC), favs (++), scores, entities, the map |
+
+*Scores* is the board's `scores` column: its runs that are not obsolete,
+of players not blacklisted. *Entities* come from the map (`map_data`,
+inflated): its 40 per-type counts in the game's order, named as the game
+names them (localization.txt): "1 ninja, 3 mines, 15 gold, 1 exit door, 1
+exit switch". A locked or trap door counts with its switch, as a level
+block counts it.
+
+*Map* downloads the map as the editor's own file (the reconstruction's
+UnpublishedLevels.cpp): a u32 version (6), a u32 size (the file's), then
+the level block, inflated. Its name is the one the editor gives its files,
+the title with `< > : " / \ | ? *` as `_`. Put it in the profile's
+`levels` folder and the editor lists it.
+
+The leaderboard: the ranked runs by rank (the player's best, simulated or
+known by the server's score, not blacklisted), one per row:
+
+| Column | |
+|---|---|
+| rank | from 0th; a tie's tooltip names the rank it shares |
+| replay | the replay id. An unfolded level run (a level's part of an episode or story run) shows its parent's id with `*`, its tooltip saying so |
+| player | a link to their page |
+| score | ngine's, in seconds as N++ shows them (`91.900`); its tooltip: the ngine version and model, and the server's score (`og_score`); `*` when the two differ. A run with no replay shows the server's score (tooltip: not simulated) |
+| frames, gold | ngine's |
+| date | when API++ archived it (the time, UTC, on hover) |
+
+### Paging a leaderboard
+
+A board can hold every run ever submitted to it: the first levels will
+have hundreds of thousands. So the runs come in **blocks of 100 ranks**,
+read through the (board, `rank`) index as `rank >= R AND rank < R + 100`
+(ranks run 0 to n-1 without gaps), which costs the same at any depth; the
+total is `MAX(rank) + 1`, read off the same index. Measured on a
+synthetic board of 200,000 runs (MySQL 9.7, Windows):
+
+| Query | Time |
+|---|---|
+| 100 runs by rank range, at rank 0 or 150,000 | 11-16 ms (the client's figure) |
+| 1,000 runs | ~60 ms |
+| every run (21 MB as text) | ~7 s |
+| `LIMIT 100 OFFSET 150000` | ~4 s (it reads the 150,000 first) |
+| `MAX(rank)` / `COUNT(*)` | 4 ms / 440 ms |
+
+So: neither the whole board at once (seconds, tens of MB) nor OFFSET
+paging. The page comes with the block holding the rank asked for
+(`?from=R`); site.js shows a page of it (10 to 100 rows, the same pager as
+the search's) and asks for other blocks as pages need them
+(`/level/N/scores?from=R&count=100`: the rows as HTML, the server's own,
+so the page and the blocks look the same), plus the blocks on either
+side of the page ahead of time, so next and prev never wait. It keeps at
+most 50 blocks (5,000 runs), dropping those farthest from the page; the
+address follows the page (`?from=`), so a reload or a link comes back to
+it. A block is the size of the largest page, so a page needs one block,
+or two where it straddles them. Measured end to end on that board: the
+page 6-10 ms (45 kB, 4.5 kB gzipped), a block 3-4 ms (37 kB, 1.8 kB
+gzipped). Without the script, the page shows the block whole, with links
+to the blocks around it.
+
 ## The visitor's palette
 
-The Config box offers the game's 123 palettes, and "default" (`[web]
-palette`). A pick goes to `/config`, which keeps it in a cookie
+The Config box offers the game's 123 palettes by name (case aside), and
+"default" (`[web] palette`) first. A pick goes to `/config`, which keeps it in a cookie
 (`palette`, a year; `SameSite=Lax`, `HttpOnly`, `Secure` with HTTPS) and
 sends the browser back to the page it was on (`back`, a path of this site
 only). "default" deletes the cookie, so the visitor follows `[web]
@@ -189,6 +261,22 @@ allowing only the site's own files (no inline scripts or styles), `Referrer-Poli
 `no-cache`; fonts a week, the icon a day. `[web] threads` (8) requests at
 once; idle connections close after 5 s. DEBUG logs every request (method,
 path, status, size, the visitor's address).
+
+## Checked (0.10.0, 2026-12-30)
+
+- The pages on the test database (`apipp_tests --serve`: the web server
+  alone on a config's database, no pipeline): a level's (54 runs, 29
+  unfolded, 21 tied), an episode's (a score differing from the server's),
+  a story's, a userlevel's (its entities, its map: version 6, the size
+  matching the file); 404 for none.
+- On a synthetic board of 200,000 runs: the timings above; in headless
+  Chrome over DevTools, next and prev served from blocks fetched ahead,
+  a jump to page 7,501 asking for its block and its two neighbours, 100
+  per page, last, first, a reload at `?from=150020`, the tooltips.
+- Unit tests: the map (inflating, short maps, the counts in words, the
+  editor's file and its name), a board's page and blocks rendered (ties,
+  unfolded runs, differing scores, server-only scores, the pager's links),
+  the palettes' order.
 
 ## Changed while start runs
 
