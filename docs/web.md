@@ -49,15 +49,17 @@ chain, and the key). There is no HTTP-to-HTTPS redirect.
 
 Every page has the side columns:
 
-- **Left: latest highscores**: the newest runs on the campaign's boards
-  (levels, episodes, stories; not userlevels), as player, board, rank
-  (`SI-A-00-00 4th`; ranks count from 0, as N++'s community does) and the
-  day it was archived (the time, UTC, on hover). The player links to
-  their page, the board to the level's, episode's or story's. Newest
-  by replay id within each type, then by when they were archived across
-  the types (the ids of different types do not compare). Only ranked runs
-  (the player's best, simulated, not blacklisted), and only those ranked
-  0th to 19th (`[web] latest_top`, 0 for any rank). Unfolded level runs
+- **Left: latest highscores**, a box per type (levels, episodes, stories;
+  not userlevels): the newest runs, as player, board, rank (`SI-A-00-00
+  4th`; ranks count from 0, as N++'s community does) and the day it was
+  archived (the time, UTC, on hover). The player links to their page, the
+  board to the level's, episode's or story's. Newest by replay id, the
+  server's order: true reverse chronological order within a type (the
+  ids of different types do not compare, hence a box each). Only ranked
+  runs (the player's best, simulated, not blacklisted), and only those
+  ranked 0th to 19th (`[web] latest_top`, 0 for any rank). Rows:
+  `latest_level_scores` (5), `latest_episode_scores` (3),
+  `latest_story_scores` (3); 0 leaves the box out. Unfolded level runs
   are not runs anyone submitted and are left out.
 - **Left: latest userlevels**: the highest ids: the name (to the
   userlevel's page), the author (to theirs), the day it was published.
@@ -141,6 +143,7 @@ middle: a summary, then the leaderboard.
 | Board | The summary |
 |---|---|
 | level | ID, mode, code, name, its episode (a link; none in the secret tabs), scores, entities, the map |
+| (all three) | at the title row's right, *prev* and *next*: the boards before and after by id, across tabs and modes (a dimmed one at either end) |
 | episode | ID, mode, code, its levels (links, with their names), its story (when it has one), scores |
 | story | ID, mode, code, its episodes (links), scores |
 | userlevel | ID, mode, name, author (a link), published (date and time, UTC), favs (++), scores, entities, the map |
@@ -393,8 +396,10 @@ headers). It is a commercial font (© Fabrizio Schiavi, fsd.it, all rights
 reserved), shipped with the game: it is not in this repository. apipp
 serves it from `[web] game_dir`, N++'s `NPP` folder (it reads `Fonts/Sys.otf`,
 `Sys-Bold.otf`, `Sys-Italic.otf`, `Sys-BoldItalic.otf`, or the same files
-in the folder itself) and, from there too, `npp.ico` as the icon. Without
-them the pages use Verdana (or the browser's sans-serif) and no icon.
+in the folder itself). Without them the pages use Verdana (or the
+browser's sans-serif).
+
+The icon is API++'s own, `web/favicon.ico`, built in (`/favicon.ico`).
 
 ## Requests
 
@@ -404,6 +409,16 @@ allowing only the site's own files (no inline scripts or styles), `Referrer-Poli
 `no-cache`; fonts a week, the icon a day. `[web] threads` (8) requests at
 once; idle connections close after 5 s. DEBUG logs every request (method,
 path, status, size, the visitor's address).
+
+## Checked (0.13.0, 2026-12-31)
+
+- Headless Chrome on the scratch database: prev and next 5 px from the
+  title row's right on titles of 11 to 36 characters; across a gap
+  between tabs (level 124 to 600); dimmed at the first level and episode
+  and the last level. The three latest-highscores boxes in order. The
+  icon served built in.
+- Unit tests: the boxes by type (one left out at 0 rows), the neighbours'
+  links, the icon's route, `latest_scores`' message.
 
 ## Checked (0.12.0, 2026-12-31)
 

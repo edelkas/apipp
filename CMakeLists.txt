@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(apipp VERSION 0.12.0 LANGUAGES CXX)
+project(apipp VERSION 0.13.0 LANGUAGES CXX)
 
 # API++: a third-party API server for N++. One executable, `apipp`.
 #
@@ -176,6 +176,15 @@ add_custom_command(OUTPUT ${APIPP_WEB_SCRIPT_CPP}
     DEPENDS ${APIPP_WEB_SCRIPT} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed.cmake
     COMMENT "Building the script in")
 
+# ... and its icon (web/favicon.ico).
+set(APIPP_WEB_ICON ${CMAKE_CURRENT_SOURCE_DIR}/web/favicon.ico)
+set(APIPP_WEB_ICON_CPP ${CMAKE_CURRENT_BINARY_DIR}/web_icon.cpp)
+add_custom_command(OUTPUT ${APIPP_WEB_ICON_CPP}
+    COMMAND ${CMAKE_COMMAND} -DINPUT=${APIPP_WEB_ICON} -DOUTPUT=${APIPP_WEB_ICON_CPP} -DNAME=apipp_web_icon
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed.cmake
+    DEPENDS ${APIPP_WEB_ICON} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed.cmake
+    COMMENT "Building the icon in")
+
 # The build's time, written at every build.
 set(APIPP_BUILD_TIME_CPP ${CMAKE_CURRENT_BINARY_DIR}/build_time.cpp)
 add_custom_target(apipp_build_time
@@ -211,6 +220,7 @@ add_library(apipp_core STATIC
     src/levels/level_list.cpp
     src/levels/map.cpp
     src/pipeline/pipeline.cpp
+    src/pipeline/fresh.cpp
     src/pipeline/scheduler.cpp
     src/scores/answers.cpp
     src/scores/ngine.cpp
@@ -232,6 +242,7 @@ add_library(apipp_core STATIC
     src/web/site.cpp
     ${APIPP_WEB_STYLE_CPP}
     ${APIPP_WEB_SCRIPT_CPP}
+    ${APIPP_WEB_ICON_CPP}
     ${APIPP_FIXTURE_CPP}
     ${APIPP_BUILD_TIME_CPP})
 add_dependencies(apipp_core apipp_build_time)

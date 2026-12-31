@@ -22,6 +22,7 @@
 #include "gameside/gameside.h"
 #include "gameside/traffic.h"
 #include "levels/level_list.h"
+#include "pipeline/fresh.h"
 #include "pipeline/scheduler.h"
 #include "scores/answers.h"
 #include "scores/ngine.h"
@@ -50,6 +51,7 @@ const double kIdleWait = 1.0;     // seconds between looks when nothing is due
 // Metadata keys (docs/database.md).
 const char* const kKeyCampaign = "pipeline_campaign_next";   // "<board> <id>": the next campaign board
 const char* const kKeyUserlevel = "pipeline_userlevel_next"; // the next userlevel board (an id, or above)
+const char* const kKeyFresh = "pipeline_fresh_replays";     // new runs' replays waiting ("type:id,...")
 const char* const kKeyStartedAt = "pipeline_started_at";
 const char* const kKeyPid = "pipeline_pid";
 std::string sweepKey(int mode) { return std::string("pipeline_sweep_") + kModeNames[mode] + "_page"; }
@@ -126,8 +128,11 @@ struct TaskState {
 	uint64_t item = 0;     // the item of the last request (a page, a board index, an id)
 	int type = 0;          // Replays: its type
 	bool retrying = false; // Replays: the last request retried a failed replay
-	// The replay task has a current item per type (they take turns).
-	int slot() const { return task == Task::Replays ? type : 0; }
+	bool fresh = false;    // Replays: ... asked for a new run's replay
+	bool newest = false;   // UserlevelScores: ... read one of the newest userlevels
+	// The replay task has a current item per type (they take turns); the
+	// userlevel boards, one in the round and one among the newest.
+	int slot() const { return task == Task::Replays ? type : task == Task::UserlevelScores && newest ? 1 : 0; }
 };
 
 struct CampaignBoard {
@@ -175,6 +180,9 @@ struct Counters {
 	uint64_t unfolded = 0;
 	uint64_t notStored = 0;
 	uint64_t replaysFailed = 0;  // noted in failed_replays
+	uint64_t freshQueued = 0;    // new runs' replays queued
+	uint64_t freshAsked = 0;     // ... asked for
+	uint64_t newestBoards = 0;   // userlevel boards read among the newest
 	uint64_t retries = 0;        // failed replays asked for again
 	uint64_t resolved = 0;       // ... answered (the replay, or none by that id)
 };
@@ -186,6 +194,10 @@ struct Snapshot {
 	int sweepPage[3] = {1, 1, 1};
 	size_t campaignPos = 0;
 	std::vector<uint32_t> userlevelsAhead; // the next userlevel boards, in order
+	std::vector<uint32_t> newestAhead;     // ... and the next among the newest
+	uint64_t userlevelPicks = 0;
+	int newestEvery = 0;
+	std::vector<std::pair<int, uint64_t>> freshAhead; // the new runs' replays first in line
 	uint64_t replayNext[3] = {0, 0, 0};
 	int64_t replayMax[3] = {-1, -1, -1};
 	int replayTurn = 0;
@@ -226,6 +238,13 @@ struct Pipeline::Impl {
 	std::atomic<uint64_t> replayNext[3];
 	std::atomic<int64_t> replayMax[3]; // the highest replay id known, -1 for none
 	int replayTurn = 0;
+	FreshReplays fresh;         // new runs' replays, asked for first (the processor adds)
+	uint64_t freshSaved = 0;    // fresh.changes() when it was last saved (the processor's)
+	uint64_t userlevelPicks = 0; // userlevel boards picked (every userlevel_newest_every-th: a newest one)
+	uint64_t newestNext = UINT64_MAX; // the next of the newest userlevels: this id or the first below (MAX: the newest)
+	bool newestAheadStale = true; // newestAhead to be read again (newestAheadAt: newestNext then)
+	uint64_t newestAheadAt = 0;
+	std::vector<uint32_t> newestAhead;
 	uint64_t failedCount = 0;   // failed_replays at open()
 	uint64_t failedDue = 0;     // ... due for a retry then
 	bool retryDue = false;      // a failed replay's retry is due
@@ -330,6 +349,8 @@ struct Pipeline::Impl {
 			}
 			loadPlan();
 			findLeftover();
+			fresh.load(db::metadata(fc, kKeyFresh));
+			freshSaved = fresh.changes();
 			db::setMetadata(pc, kKeyStartedAt, pc.scalar("SELECT UTC_TIMESTAMP()"));
 			db::setMetadata(pc, kKeyPid, std::to_string(util::currentPid()));
 			return true;
@@ -444,8 +465,13 @@ struct Pipeline::Impl {
 		out += "campaign boards: " + every(config.scores.campaignInterval) + ", " + thousands(campaign.size()) +
 			" boards round and round" + (campaign.empty() ? "" : " (next: " + label(campaign[campaignPos]) + ")") + "\n";
 		out += "userlevel boards: " + every(config.scores.userlevelInterval) + ", round and round (next: id " +
-			std::to_string(userlevelNext) + " or the first above)\n";
-		out += "replays: " + every(config.scores.replayInterval) + ", up to the highest id known; next";
+			std::to_string(userlevelNext) + " or the first above)" + (config.scores.userlevelNewestEvery > 0
+				? "; 1 in " + std::to_string(config.scores.userlevelNewestEvery) + " among the newest " +
+					thousands(static_cast<uint64_t>(config.scores.userlevelNewestCount))
+				: std::string()) + "\n";
+		out += "replays: " + every(config.scores.replayInterval) + ", new runs' first" +
+			(fresh.size() > 0 ? " (" + thousands(fresh.size()) + " waiting)" : std::string()) +
+			", then up to the highest id known; next";
 		for (int type = 0; type < 3; type++) {
 			out += std::string(type == 0 ? " " : ", ") + kTypeNames[type] + " " + std::to_string(replayNext[type].load()) +
 				" (known up to " + std::to_string(replayMax[type].load()) + ")";
@@ -503,7 +529,7 @@ struct Pipeline::Impl {
 		case Task::UserlevelScores:
 			return hasUserlevels;
 		case Task::Replays:
-			if (retryDue) {
+			if (retryDue || fresh.size() > 0) {
 				return true;
 			}
 			for (int type = 0; type < 3; type++) {
@@ -537,8 +563,29 @@ struct Pipeline::Impl {
 				aheadFor = UINT64_MAX; // (the fetcher's own query reports a lost connection)
 			}
 		}
+		if (newestAheadStale || newestAheadAt != newestNext) {
+			newestAheadStale = false;
+			newestAheadAt = newestNext;
+			newestAhead.clear();
+			try {
+				for (int k = 0; k < 8; k++) {
+					const std::string id = newestBoard(newestAhead.empty() ? newestNext
+						: newestAhead.back() == 0 ? UINT64_MAX : static_cast<uint64_t>(newestAhead.back()) - 1);
+					if (id.empty()) {
+						break;
+					}
+					newestAhead.push_back(static_cast<uint32_t>(std::stoul(id)));
+				}
+			} catch (const db::Error&) {
+				newestAheadStale = true; // (the fetcher's own query reports a lost connection)
+			}
+		}
 		std::lock_guard<std::mutex> guard(snapshotLock);
 		snapshot.scheduler = scheduler;
+		snapshot.newestAhead = newestAhead;
+		snapshot.userlevelPicks = userlevelPicks;
+		snapshot.newestEvery = config.scores.userlevelNewestEvery;
+		snapshot.freshAhead = fresh.head(8);
 		snapshot.tasks.clear();
 		for (const TaskState& t : tasks) {
 			snapshot.tasks.emplace_back(t.task, t.mode);
@@ -590,6 +637,8 @@ struct Pipeline::Impl {
 			config.userlevels.sweepInterval = pendingUserlevels.sweepInterval;
 			config.scores.campaignInterval = pendingScores.campaignInterval;
 			config.scores.userlevelInterval = pendingScores.userlevelInterval;
+			config.scores.userlevelNewestEvery = pendingScores.userlevelNewestEvery;
+			config.scores.userlevelNewestCount = pendingScores.userlevelNewestCount;
 			config.scores.replayInterval = pendingScores.replayInterval;
 			config.scores.replayRetryInterval = pendingScores.replayRetryInterval;
 		}
@@ -602,10 +651,12 @@ struct Pipeline::Impl {
 		} else {
 			nextRetryCheck = 0; // (looked at again now)
 		}
-		APIPP_LOG_INFO("pipeline: new intervals: userlevels newest %s, sweep %s; campaign boards %s; userlevel boards %s; "
-			"replays %s; failed replays retried %s", every(config.userlevels.newestInterval).c_str(),
-			every(config.userlevels.sweepInterval).c_str(), every(config.scores.campaignInterval).c_str(),
-			every(config.scores.userlevelInterval).c_str(), every(config.scores.replayInterval).c_str(),
+		newestAheadStale = true; // (the newest userlevels' window may have changed)
+		APIPP_LOG_INFO("pipeline: new intervals: userlevels newest %s, sweep %s; campaign boards %s; userlevel boards %s "
+			"(1 in %d among the newest %d); replays %s; failed replays retried %s",
+			every(config.userlevels.newestInterval).c_str(), every(config.userlevels.sweepInterval).c_str(),
+			every(config.scores.campaignInterval).c_str(), every(config.scores.userlevelInterval).c_str(),
+			config.scores.userlevelNewestEvery, config.scores.userlevelNewestCount, every(config.scores.replayInterval).c_str(),
 			every(config.scores.replayRetryInterval).c_str());
 	}
 
@@ -666,7 +717,7 @@ struct Pipeline::Impl {
 			scheduler.ran(i, now, finished);
 			// The item's key: the task, and for replays the type (each type
 			// has its own current id); retries of failed replays apart.
-			const int key = t.retrying ? 1000 + t.type : i * 3 + t.slot();
+			const int key = t.retrying ? 1000 + t.type : t.fresh ? 2000 + t.type : i * 3 + t.slot();
 			if (outcome == Outcome::Done) {
 				failures.succeeded(key, finished);
 				continue;
@@ -727,6 +778,10 @@ struct Pipeline::Impl {
 			pushCursor(kKeyCampaign, label(campaign[campaignPos]));
 			break;
 		case Task::UserlevelScores:
+			if (t.newest) {
+				newestNext = t.item == 0 ? UINT64_MAX : t.item - 1; // (the round's cursor stays)
+				break;
+			}
 			userlevelNext = t.item + 1;
 			pushCursor(kKeyUserlevel, std::to_string(userlevelNext));
 			break;
@@ -743,6 +798,10 @@ struct Pipeline::Impl {
 			} catch (const db::Error& e) {
 				APIPP_LOG_ERROR("get_replay %s %llu: not noted in failed_replays: %s", kTypeNames[t.type],
 					static_cast<unsigned long long>(t.item), e.what());
+			}
+			if (t.fresh) {
+				fresh.drop({t.type, t.item}); // (the sweep's cursor stays)
+				break;
 			}
 			replayNext[t.type] = t.item + 1;
 			pushCursor(replayKey(t.type), std::to_string(t.item + 1));
@@ -843,8 +902,47 @@ struct Pipeline::Impl {
 		return o;
 	}
 
+	// Among the newest userlevels ([scores] userlevel_newest_count), the one
+	// at `from` or the first below; past the window's end, the newest again
+	// ("" when there are no userlevels).
+	std::string newestBoard(uint64_t from)
+	{
+		const std::string lowest = fc.scalar("SELECT MIN(id) FROM (SELECT id FROM userlevels ORDER BY id DESC LIMIT " +
+			std::to_string(std::max(1, config.scores.userlevelNewestCount)) + ") x");
+		if (lowest.empty()) {
+			return "";
+		}
+		std::string id = from == UINT64_MAX ? std::string()
+			: fc.scalar("SELECT MAX(id) FROM userlevels WHERE id <= " + std::to_string(from) + " AND id >= " + lowest);
+		return id.empty() ? fc.scalar("SELECT MAX(id) FROM userlevels") : id;
+	}
+
 	Outcome fetchUserlevel(TaskState& t, std::string& what, std::string& why)
 	{
+		t.newest = false;
+		userlevelPicks++;
+		// One read in userlevel_newest_every goes to the newest userlevels,
+		// from the newest down (most runs come in on those), with a cursor
+		// of its own: the round's goes on as it was.
+		if (newestTurn(userlevelPicks, config.scores.userlevelNewestEvery)) {
+			const std::string newest = newestBoard(newestNext);
+			if (!newest.empty()) {
+				const uint32_t uid = static_cast<uint32_t>(std::stoul(newest));
+				t.item = uid;
+				t.newest = true;
+				Result r;
+				const Outcome o = fetchScores(Board::Userlevel, uid, what, why, r);
+				what += " (one of the newest)";
+				r.what = what;
+				if (o != Outcome::Done) {
+					return o;
+				}
+				newestNext = uid == 0 ? UINT64_MAX : static_cast<uint64_t>(uid) - 1;
+				count([](Counters& c) { c.newestBoards++; });
+				push(std::move(r)); // (no cursor: the round's stays)
+				return o;
+			}
+		}
 		std::string id = fc.scalar("SELECT MIN(id) FROM userlevels WHERE id >= " + std::to_string(userlevelNext));
 		if (id.empty()) {
 			id = fc.scalar("SELECT MIN(id) FROM userlevels");
@@ -963,7 +1061,29 @@ struct Pipeline::Impl {
 	Outcome fetchReplay(TaskState& t, std::string& what, std::string& why)
 	{
 		t.retrying = false;
-		// Failed replays whose retry is due go first.
+		t.fresh = false;
+		// New runs' replays go first (get_scores just archived those runs).
+		FreshReplays::Item next;
+		while (fresh.front(next)) {
+			if (nextUnarchived(next.first, next.second) != next.second) {
+				fresh.drop(next); // archived since (the sweep, a retry)
+				continue;
+			}
+			t.fresh = true;
+			t.type = next.first;
+			t.item = next.second;
+			what = std::string("get_replay ") + kTypeNames[next.first] + " " + std::to_string(next.second) + " (a new run's)";
+			count([](Counters& c) { c.freshAsked++; });
+			Result r;
+			if (!askReplay(next.first, next.second, r, why)) {
+				return Outcome::Failed; // (asked for again at the next turn)
+			}
+			r.what = what;
+			fresh.drop(next);
+			push(std::move(r)); // (no cursor: the sweep's stays)
+			return Outcome::Done;
+		}
+		// Failed replays whose retry is due go next.
 		if (retryDue) {
 			const Outcome o = retryReplay(t, what, why);
 			if (o != Outcome::Idle) {
@@ -1082,7 +1202,17 @@ struct Pipeline::Impl {
 			t.commit();
 		}
 		scores::Stats stats;
-		keeper.archive(r.board, runs, stats); // the new runs, no replays yet
+		const std::vector<uint32_t> added = keeper.archive(r.board, runs, stats); // the new runs, no replays yet
+		// Their replays, asked for before the sweep's next ids.
+		std::vector<FreshReplays::Item> items;
+		for (uint32_t id : added) {
+			items.emplace_back(b.levelType, id);
+		}
+		const size_t queued = fresh.add(items);
+		if (queued > 0) {
+			count([&](Counters& c) { c.freshQueued += queued; });
+			wake();
+		}
 		// Runs first seen through get_replay get the server's score.
 		uint64_t serverScores = 0;
 		{
@@ -1269,6 +1399,12 @@ struct Pipeline::Impl {
 			keeper.refreshBoard(b.first, b.second);
 			t.commit();
 		}
+		// The new runs' replays waiting, when that changed (a restart keeps
+		// them).
+		if (fresh.changes() != freshSaved) {
+			freshSaved = fresh.changes();
+			cursors[kKeyFresh] = fresh.save();
+		}
 		// The cursors last: what they point past is stored.
 		if (!cursors.empty()) {
 			db::Transaction t(pc);
@@ -1381,7 +1517,7 @@ struct Pipeline::Impl {
 		if (!s.inFlight.empty()) {
 			t = std::max(t, s.inFlightSince + each);
 		}
-		size_t ahead = 0;
+		size_t ahead = 0, newestShown = 0;
 		std::vector<Upcoming> out;
 		for (int guard = 0; out.size() < n && guard < 10000 && !stopping; guard++) {
 			std::vector<bool> work(s.tasks.size());
@@ -1394,7 +1530,7 @@ struct Pipeline::Impl {
 					work[i] = s.hasUserlevels && !s.userlevelsAhead.empty();
 					break;
 				case Task::Replays:
-					work[i] = s.retryDue;
+					work[i] = s.retryDue || !s.freshAhead.empty();
 					for (int k = 0; k < 3; k++) {
 						work[i] = work[i] || static_cast<int64_t>(s.replayNext[k]) <= s.replayMax[k];
 					}
@@ -1435,6 +1571,11 @@ struct Pipeline::Impl {
 			}
 			case Task::UserlevelScores:
 				u.name = "get_scores";
+				if (newestTurn(++s.userlevelPicks, s.newestEvery) && !s.newestAhead.empty()) {
+					params = boardParams(Board::Userlevel, s.newestAhead[newestShown++ % s.newestAhead.size()]);
+					u.params = gameside::describeRequest(u.name, params) + " (newest)";
+					break;
+				}
 				params = boardParams(Board::Userlevel, s.userlevelsAhead[ahead % s.userlevelsAhead.size()]);
 				if (++ahead >= s.userlevelsAhead.size()) {
 					s.hasUserlevels = false; // (no further ids read)
@@ -1442,6 +1583,13 @@ struct Pipeline::Impl {
 				break;
 			case Task::Replays: {
 				u.name = "get_replay";
+				if (!s.freshAhead.empty()) {
+					const std::pair<int, uint64_t> f = s.freshAhead.front();
+					s.freshAhead.erase(s.freshAhead.begin());
+					params = {{"replay_id", std::to_string(f.second)}, {"qt", f.first == 0 ? "0" : f.first == 1 ? "1" : "4"}};
+					u.params = gameside::describeRequest(u.name, params) + " (new run)";
+					break;
+				}
 				if (s.retryDue) {
 					s.retryDue = false;
 					u.params = "a failed replay, again";
@@ -1533,6 +1681,12 @@ struct Pipeline::Impl {
 			" runs simulated (" + thousands(c.scored) + " won), " + thousands(c.unfolded) + " level runs unfolded";
 		if (c.notStored > 0) {
 			out += "; " + thousands(c.notStored) + " answers not stored (see the errors)";
+		}
+		if (c.freshQueued + c.freshAsked > 0) {
+			out += "; " + thousands(c.freshQueued) + " new runs' replays queued, " + thousands(c.freshAsked) + " asked for first";
+		}
+		if (c.newestBoards > 0) {
+			out += "; " + thousands(c.newestBoards) + " userlevel boards read among the newest";
 		}
 		if (c.replaysFailed + c.retries > 0) {
 			out += "; " + thousands(c.replaysFailed) + " replays failed every try (noted), " + thousands(c.retries) +

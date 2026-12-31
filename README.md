@@ -14,7 +14,9 @@ official server's data. Work in progress. So far:
 - **Kept up to date** (`apipp start`, docs/pipeline.md): the newest and
   older userlevel pages, every campaign and userlevel board's top 20, and
   every replay up to the highest id known, on configurable intervals; new
-  replays archived and simulated as they come. Every request to the server
+  replays archived and simulated as they come, new runs' replays asked
+  for first and the newest userlevels' boards read more often. Every
+  request to the server
   counted (the database's life, the session, the last minutes) and shown
   live at the prompt (`network`).
 - **Dumps** (`apipp export`, `apipp import`, docs/dump.md): the whole
@@ -33,13 +35,14 @@ official server's data. Work in progress. So far:
   game's palette colours and font, laid out like pouet.net: the latest
   highscores and userlevels, the archive's stats, links; a search of
   levels, userlevels and players with filters, sorted and paged in the
-  browser; the boards' pages (a summary with the entities and the map for
-  the editor, then the leaderboard, paged in blocks of ranks); the players'
-  pages (who, highscoring on the campaign, mapping); the scores function
-  (the campaign's runs newest first, by type, mode, tab, ranks and player,
-  paged by replay id); a palette
-  per visitor; a frame of tiles around it all. The other functions
-  (rankings, levels, userlevels, players) come next.
+  browser; the boards' pages (a summary with the entities, the map for
+  the editor and links to the previous and next board, then the
+  leaderboard, paged in blocks of ranks); the players' pages (who,
+  highscoring on the campaign, mapping); the scores function (the
+  campaign's runs newest first, by type, mode, tab, ranks and player,
+  paged by replay id); a palette per visitor; a frame of tiles around it
+  all. The other functions (rankings, levels, userlevels, players) come
+  next.
 - **Settings from the command line** (`apipp config`, docs/config.md): any
   setting shown or changed in the file, its comments kept; at `start`'s
   prompt the live ones (intervals, log levels, most of the web pages')

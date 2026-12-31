@@ -23,6 +23,8 @@ extern const unsigned long apipp_web_style_size;
 // web/site.js, built in.
 extern const unsigned char apipp_web_script[];
 extern const unsigned long apipp_web_script_size;
+extern const unsigned char apipp_web_icon[];
+extern const unsigned long apipp_web_icon_size;
 
 namespace web {
 
@@ -180,6 +182,7 @@ void WebServer::loadFiles()
 {
 	style_.assign(reinterpret_cast<const char*>(apipp_web_style), apipp_web_style_size);
 	script_.assign(reinterpret_cast<const char*>(apipp_web_script), apipp_web_script_size);
+	favicon_.assign(reinterpret_cast<const char*>(apipp_web_icon), apipp_web_icon_size); // (web/favicon.ico)
 	Fonts fonts;
 	bool* present[4] = {&fonts.regular, &fonts.bold, &fonts.italic, &fonts.boldItalic};
 	const std::string& dir = config_.web.gameDir;
@@ -190,11 +193,10 @@ void WebServer::loadFiles()
 			*present[i] = readFile(dir + "/Fonts/" + kFontFiles[i], fonts_[i]) || readFile(dir + "/" + kFontFiles[i], fonts_[i]);
 			found += *present[i] ? 1 : 0;
 		}
-		readFile(dir + "/npp.ico", favicon_);
 		if (found == 0) {
 			APIPP_LOG_WARNING("web: no Sys fonts in %s (nor its Fonts folder): the pages use another font", dir.c_str());
 		} else {
-			APIPP_LOG_INFO("web: %d of the 4 Sys fonts from %s%s", found, dir.c_str(), favicon_.empty() ? "" : ", and npp.ico");
+			APIPP_LOG_INFO("web: %d of the 4 Sys fonts from %s", found, dir.c_str());
 		}
 	}
 	faces_ = fonts;

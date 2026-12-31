@@ -28,6 +28,7 @@
 #include "dump/dump.h"
 #include "fixtures/fixtures.h"
 #include "gameside/traffic.h"
+#include "pipeline/fresh.h"
 #include "pipeline/scheduler.h"
 #include "scores/answers.h"
 #include "levels/fixture.h"
@@ -451,6 +452,37 @@ void testScheduler()
 }
 
 // Failed requests: the pause, and when an item is passed over.
+// The new runs' replays, queued (each once, at most the limit), taken in
+// order, saved and read back; the newest userlevels' turns.
+void testFreshReplays()
+{
+	pipeline::FreshReplays q(4);
+	CHECK(q.size() == 0 && q.save().empty());
+	const uint64_t c0 = q.changes();
+	CHECK(q.add({{0, 5960001}, {1, 700}, {0, 5960001}}) == 2 && q.size() == 2 && q.changes() == c0 + 1);
+	CHECK(q.add({{0, 5960001}}) == 0 && q.changes() == c0 + 1); // (nothing new: no change)
+	CHECK(q.add({{2, 9}, {0, 1}, {0, 2}}) == 2 && q.size() == 4); // the limit
+	pipeline::FreshReplays::Item f;
+	CHECK(q.front(f) && f == pipeline::FreshReplays::Item(0, 5960001));
+	CHECK(q.save() == "0:5960001,1:700,2:9,0:1");
+	q.drop(f);
+	q.drop({9, 9}); // (not queued: no change)
+	CHECK(q.front(f) && f == pipeline::FreshReplays::Item(1, 700) && q.size() == 3 && q.head(2).size() == 2 &&
+		q.head(9).size() == 3);
+	CHECK(q.add({{0, 5960001}}) == 1); // queued again once taken out
+	pipeline::FreshReplays r;
+	r.load(q.save() + ",bad,3:1,0:,0:x,:5,1:42");
+	CHECK(r.save() == "1:700,2:9,0:1,0:5960001,1:42");
+	r.load("");
+	CHECK(r.size() == 0);
+	int newest = 0;
+	for (uint64_t pick = 1; pick <= 100; pick++) {
+		newest += pipeline::newestTurn(pick, 10) ? 1 : 0;
+	}
+	CHECK(newest == 10 && pipeline::newestTurn(10, 10) && !pipeline::newestTurn(9, 10) && !pipeline::newestTurn(10, 0) &&
+		pipeline::newestTurn(3, 1));
+}
+
 void testFailurePolicy()
 {
 	// retries 3 (4 tries), delay 10 s, at most 300 s.
@@ -548,9 +580,19 @@ void testConfig()
 	CHECK(!load("[network]\nreport_refresh = \"fast\"\n", c8, error));
 	// [web]
 	CHECK(config.web.enabled && config.web.address == "0.0.0.0" && config.web.effectivePort() == 80 &&
-		config.web.palette == "vasquez" && config.web.latestScores == 5 && config.web.latestUserlevels == 5 &&
+		config.web.palette == "vasquez" && config.web.latestLevelScores == 5 && config.web.latestEpisodeScores == 3 &&
+		config.web.latestStoryScores == 3 && config.web.latestUserlevels == 5 && config.scores.userlevelNewestEvery == 10 &&
+		config.scores.userlevelNewestCount == 100 &&
 		config.web.latestTop == 20 && config.web.links.size() == 1 && config.web.links[0].name == "Discord");
 	CHECK(config.web.colors.solidText.swatch == "MENU" && config.web.colors.solidText.index == 28);
+	// A key an earlier version had: what replaced it.
+	app::Config old;
+	CHECK(!load("[web]\nlatest_scores = 5\n", old, error) && error.find("[web] latest_scores is now latest_level_scores, "
+		"latest_episode_scores and latest_story_scores") != std::string::npos);
+	CHECK(!load("[web]\nlatest_scorez = 5\n", old, error) && error.find("has no key \"latest_scorez\"") != std::string::npos);
+	CHECK(load("[scores]\nuserlevel_newest_every = 0\nuserlevel_newest_count = 50\n", old, error) &&
+		old.scores.userlevelNewestEvery == 0 && old.scores.userlevelNewestCount == 50);
+	CHECK(!load("[scores]\nuserlevel_newest_count = 0\n", old, error));
 	app::Config w1;
 	CHECK(load("[web]\nport = 8080\npalette = \"Classic\"\nlinks = [{ name = \"a\", url = \"https://a.example\" },"
 		" { name = \"b\", url = \"/b\" }]\n[web.colors]\nbackground = [\"MENU\", 41]\n", w1, error) &&
@@ -596,7 +638,7 @@ void testConfig()
 		document += std::string(f.key) + " = " + app::fieldValue(f, config) + "\n";
 	}
 	std::sort(names.begin(), names.end());
-	CHECK(std::adjacent_find(names.begin(), names.end()) == names.end() && names.size() == 62);
+	CHECK(std::adjacent_find(names.begin(), names.end()) == names.end() && names.size() == 66);
 	app::Config round;
 	round.web.links.clear();
 	round.web.palette = "Classic";
@@ -793,11 +835,12 @@ void testWeb()
 	s.boardId = 12;
 	s.rank = 3;
 	s.time = "2026-12-30 14:05";
-	fake.data.scores.push_back(s);
+	fake.data.scores[0].push_back(s);
 	s.type = 1;
 	s.board = "SI-A-00";
 	s.boardId = 77;
-	fake.data.scores.push_back(s);
+	fake.data.scores[1].push_back(s);
+	fake.data.scoreLists[2] = false; // ([web] latest_story_scores = 0)
 	web::LatestUserlevel u;
 	u.id = 30000;
 	u.name = "a & b";
@@ -828,6 +871,13 @@ void testWeb()
 		CHECK(b.find("<a href=\"/player/5\">&lt;b&gt;x") != std::string::npos);
 		CHECK(b.find("<a href=\"/level/12\">SI-A-00-00</a>") != std::string::npos &&
 			b.find("<a href=\"/episode/77\">SI-A-00</a>") != std::string::npos);
+		// The latest highscores by type, each in its box (none for a list set to 0 rows).
+		CHECK(b.find(">Latest level highscores</th>") != std::string::npos &&
+			b.find(">Latest episode highscores</th>") != std::string::npos &&
+			b.find("Latest story highscores") == std::string::npos &&
+			b.find(">Latest level highscores</th>") < b.find("/level/12") && b.find("/level/12") < b.find(">Latest episode"));
+		// The built-in icon.
+		CHECK(b.find("<link rel=\"icon\" href=\"/favicon.ico\">") != std::string::npos);
 		CHECK(b.find("<td class=\"nowrap\" title=\"2026-12-30 14:05 UTC\">2026-12-30</td>") != std::string::npos);
 		CHECK(b.find("<a href=\"/userlevel/30000\">a &amp; b</a>") != std::string::npos &&
 			b.find("<a href=\"/player/7\"><span class=\"dim\">player 7</span></a>") != std::string::npos &&
@@ -838,7 +888,7 @@ void testWeb()
 			b.find("name=\"back\" value=\"/\"") != std::string::npos);
 		CHECK(b.find("<body class=\"framed\">") != std::string::npos);
 		CHECK(b.find("/theme.css?p=" + std::to_string(web::paletteIndex("vasquez")) + "&amp;v=") != std::string::npos);
-		CHECK(b.find("Latest highscores") < b.find("Search") && b.find(">Search<") < b.find(">Config<") &&
+		CHECK(b.find("Latest level highscores") < b.find("Search") && b.find(">Search<") < b.find(">Config<") &&
 			b.find(">Config<") < b.find(">Stats<"));
 	}
 	// A visitor's palette: /config sets the cookie and goes back.
@@ -900,6 +950,9 @@ void testWeb()
 		style->get_header_value("Content-Type").find("text/css") == 0);
 	auto themeRes = client.Get("/theme.css");
 	CHECK(themeRes && themeRes->status == 200 && themeRes->body.find("--text: #000000;") != std::string::npos);
+	auto icon = client.Get("/favicon.ico"); // (web/favicon.ico: no game_dir needed)
+	CHECK(icon && icon->status == 200 && icon->get_header_value("Content-Type") == "image/x-icon" && icon->body.size() > 1000 &&
+		icon->body.compare(0, 4, std::string("\0\0\1\0", 4)) == 0);
 	auto rankings = client.Get("/rankings");
 	CHECK(rankings && rankings->status == 200 && rankings->body.find("Not available yet") != std::string::npos &&
 		rankings->body.find("<a href=\"/rankings\" class=\"current\">") != std::string::npos);
@@ -1009,6 +1062,7 @@ void testBoardPage()
 	s.ranked = 250;
 	s.hasMap = true;
 	s.entities = "1 ninja, 2 mines";
+	s.prev = 11;
 	std::vector<web::BoardRun> runs;
 	web::BoardRun r;
 	r.rank = 100;
@@ -1048,6 +1102,9 @@ void testBoardPage()
 	const std::string html = web::renderPage(site, web::boardPage(site, side, s, runs, 100, 120, 20));
 	CHECK(html.find("<title>API++ :: SI-A-02-02</title>") != std::string::npos);
 	CHECK(html.find(">Level SI-A-02-02: a &lt;level&gt;</th>") != std::string::npos);
+	// The neighbours, at the title row's right (none after the last).
+	CHECK(html.find("<th colspan=\"2\"><span class=\"nav\"><a href=\"/level/11\">prev</a> <a class=\"off\">next</a></span>"
+		"Level SI-A-02-02") != std::string::npos);
 	CHECK(html.find("<td class=\"label\">episode</td><td><a href=\"/episode/2\">SI-A-02</a>") != std::string::npos);
 	CHECK(html.find("<td class=\"label\">scores</td><td>1,234</td>") != std::string::npos);
 	CHECK(html.find("1 ninja, 2 mines") != std::string::npos && html.find("href=\"/level/12/map\" download") != std::string::npos);
@@ -1097,7 +1154,8 @@ void testBoardPage()
 	CHECK(uh.find(">Userlevel 30000: u</th>") != std::string::npos && uh.find(">Coop<") != std::string::npos &&
 		uh.find("<a href=\"/player/7\"><span class=\"dim\">player 7</span></a>") != std::string::npos &&
 		uh.find("2021-05-06 07:08 UTC") != std::string::npos && uh.find("<td class=\"label\">favs</td><td>12</td>") != std::string::npos &&
-		uh.find("no map in the database") != std::string::npos && uh.find("label\">code") == std::string::npos);
+		uh.find("no map in the database") != std::string::npos && uh.find("label\">code") == std::string::npos &&
+		uh.find("class=\"nav\"") == std::string::npos);
 }
 
 // A player's page, rendered from its figures.
@@ -1569,6 +1627,7 @@ int main(int argc, char** argv)
 	testProcess(argv[0]);
 	testScheduler();
 	testSchedulerIntervals();
+	testFreshReplays();
 	testFailurePolicy();
 	testAnswers();
 	testConfig();

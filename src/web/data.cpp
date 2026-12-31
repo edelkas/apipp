@@ -25,36 +25,33 @@ double now()
 
 } // namespace
 
-std::vector<LatestScore> readLatestScores(db::Connection& c, int count, int top)
+std::vector<LatestScore> readLatestScores(db::Connection& c, int type, int count, int top)
 {
 	std::vector<LatestScore> out;
-	if (count <= 0) {
+	if (count <= 0 || type < 0 || type > 2) {
 		return out;
 	}
-	// The newest ranked runs of each type (by id: the server's order), then
-	// the newest of those by when they were archived (ids of different types
-	// do not compare). Ranked: the player's best, simulated, not blacklisted.
-	const std::string n = std::to_string(count);
+	// The newest ranked runs (the player's best, simulated, not
+	// blacklisted) by replay id, the server's order within a type (the
+	// level type's unfolded runs, with made ids, left out). With `top`,
+	// those ranked that high: the rank_board index's range, its ids sorted.
+	static const char* const scores[3] = {"level_scores", "episode_scores", "story_scores"};
+	static const char* const boards[3] = {"levels", "episodes", "stories"};
+	static const char* const columns[3] = {"level_id", "episode_id", "story_id"};
 	const std::string ranked = top > 0 ? "s.`rank` < " + std::to_string(top) : std::string("s.`rank` IS NOT NULL");
-	auto part = [&](int type, const char* scores, const char* boards, const char* column, const char* extra) {
-		return "(SELECT " + std::to_string(type) + " AS t, s.id, s.player_id, p.name, b.code, s.`rank`, s.timestamp, s." +
-			column + " AS board_id FROM " +
-			scores + " s JOIN " + boards + " b ON b.id = s." + column + " JOIN players p ON p.id = s.player_id WHERE " +
-			extra + ranked + " ORDER BY s.id DESC LIMIT " + n + ")";
-	};
-	const std::string sql = "SELECT t, player_id, name, code, `rank`, board_id, DATE_FORMAT(timestamp, '%Y-%m-%d %H:%i') FROM (" +
-		part(0, "level_scores", "levels", "level_id", (std::string("s.id < ") + kSubmitted + " AND ").c_str()) +
-		" UNION ALL " + part(1, "episode_scores", "episodes", "episode_id", "") + " UNION ALL " +
-		part(2, "story_scores", "stories", "story_id", "") + ") x ORDER BY timestamp DESC, t, id DESC LIMIT " + n;
+	const std::string sql = std::string("SELECT s.player_id, p.name, b.code, s.`rank`, s.") + columns[type] +
+		", DATE_FORMAT(s.timestamp, '%Y-%m-%d %H:%i') FROM " + scores[type] + " s JOIN " + boards[type] + " b ON b.id = s." +
+		columns[type] + " JOIN players p ON p.id = s.player_id WHERE " + (type == 0 ? std::string("s.id < ") + kSubmitted +
+		" AND " : std::string()) + ranked + " ORDER BY s.id DESC LIMIT " + std::to_string(count);
 	for (const db::Row& r : c.query(sql)) {
 		LatestScore s;
-		s.type = static_cast<int>(number(r[0]));
-		s.playerId = static_cast<uint32_t>(number(r[1]));
-		s.player = r[2];
-		s.board = r[3].value_or("");
-		s.rank = static_cast<unsigned int>(number(r[4]));
-		s.boardId = static_cast<uint32_t>(number(r[5]));
-		s.time = r[6].value_or("");
+		s.type = type;
+		s.playerId = static_cast<uint32_t>(number(r[0]));
+		s.player = r[1];
+		s.board = r[2].value_or("");
+		s.rank = static_cast<unsigned int>(number(r[3]));
+		s.boardId = static_cast<uint32_t>(number(r[4]));
+		s.time = r[5].value_or("");
 		out.push_back(std::move(s));
 	}
 	return out;
@@ -154,17 +151,25 @@ void DatabaseSide::setWeb(const app::Config::Web& web)
 
 void DatabaseSide::readLists(db::Connection& c)
 {
-	int rows = 0, top = 0, userlevelRows = 0;
+	int rows[3] = {0, 0, 0}, top = 0, userlevelRows = 0;
 	{
 		std::lock_guard<std::mutex> l(lock_);
-		rows = web_.latestScores;
+		rows[0] = web_.latestLevelScores;
+		rows[1] = web_.latestEpisodeScores;
+		rows[2] = web_.latestStoryScores;
 		top = web_.latestTop;
 		userlevelRows = web_.latestUserlevels;
 	}
-	std::vector<LatestScore> scores = readLatestScores(c, rows, top);
+	std::vector<LatestScore> scores[3];
+	for (int type = 0; type < 3; type++) {
+		scores[type] = readLatestScores(c, type, rows[type], top);
+	}
 	std::vector<LatestUserlevel> userlevels = readLatestUserlevels(c, userlevelRows);
 	std::lock_guard<std::mutex> l(lock_);
-	data_.scores = std::move(scores);
+	for (int type = 0; type < 3; type++) {
+		data_.scores[type] = std::move(scores[type]);
+		data_.scoreLists[type] = rows[type] > 0;
+	}
 	data_.userlevels = std::move(userlevels);
 	data_.listsReady = true;
 }

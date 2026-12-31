@@ -138,6 +138,8 @@ name without `server_url_`: `login`, `query_levels`, `search_levels`,
 |---|---|---|
 | `campaign_interval` | `20` | seconds between `get_scores` of the campaign's 4,021 boards with scores, round and round (about a day per round) |
 | `userlevel_interval` | `10` | seconds between `get_scores` of the userlevels, round and round (about two weeks per round) |
+| `userlevel_newest_every` | `10` | 1 in this many of those reads goes to one of the newest userlevels instead (0: none); the round's place is kept |
+| `userlevel_newest_count` | `100` | ... the newest this many, from the newest down, round and round (at the defaults, about 2.8 h a round) |
 | `replay_interval` | `5` | seconds between `get_replay` requests (the three types take turns), up to the highest replay id known |
 | `replay_retry_interval` | `86400` | seconds before a replay whose `get_replay` failed every try (noted in `failed_replays`) is asked for again; -1: noted, never retried. Retries go before the sweep, on the replay task's turns |
 
@@ -168,10 +170,12 @@ The web pages `apipp start` serves ([web.md](web.md)).
 | `port` | `0` | 0: 80, or 443 with HTTPS (`start --port` wins) |
 | `tls_cert`, `tls_key` | `""` | PEM certificate (with its chain) and key: HTTPS when both are given |
 | `threads` | `8` | requests served at once (1 to 256) |
-| `game_dir` | `""` | N++'s `NPP` folder: the Sys fonts (`Fonts/`) and `npp.ico` are served from it |
+| `game_dir` | `""` | N++'s `NPP` folder: the Sys fonts (`Fonts/`) are served from it (the icon is built in) |
 | `palette` | `"vasquez"` | one of the game's 123 palettes (its name; case does not matter): the default, which each visitor may change (the Config box) |
 | `frame` | `true` | a frame of tiles around the pages, as around a level in play |
-| `latest_scores` | `5` | rows of the latest highscores (0 to 100) |
+| `latest_level_scores` | `5` | rows of the latest level highscores (0 to 100; 0: no box) |
+| `latest_episode_scores` | `3` | ... episode highscores |
+| `latest_story_scores` | `3` | ... story highscores (`latest_scores`, before 0.13.0, is refused with these names) |
 | `latest_top` | `20` | ... only runs ranked 0th to 19th; 0: any rank |
 | `latest_userlevels` | `5` | rows of the latest userlevels |
 | `latest_refresh` | `10` | seconds between reads of those lists |

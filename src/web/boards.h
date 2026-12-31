@@ -46,6 +46,7 @@ struct BoardSummary {
 	bool hasMap = false;              // levels and userlevels
 	std::string entities;             // "1 ninja, 3 mines, ..." ("" none, or no map)
 	std::string mapError;             // the map is there and does not read
+	std::optional<uint32_t> prev, next; // levels, episodes, stories: the boards before and after, by id
 };
 
 struct BoardRun {

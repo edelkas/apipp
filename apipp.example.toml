@@ -70,6 +70,8 @@ first_id = 20000             # ids below are official levels
 [scores]
 campaign_interval = 20       # get_scores of the campaign's boards, round and round
 userlevel_interval = 10      # get_scores of the userlevels, round and round
+userlevel_newest_every = 10  # ... 1 in this many among the newest userlevels (0: none)
+userlevel_newest_count = 100 # ... the newest this many
 replay_interval = 5          # get_replay, up to the highest replay id known
 replay_retry_interval = 86400  # a replay that failed every try is asked for again after this (-1 never)
 
@@ -85,10 +87,12 @@ port = 0                     # 0: 80, or 443 with HTTPS; start --port wins
 tls_cert = ""                # PEM certificate and key: HTTPS when both are set
 tls_key = ""
 threads = 8                  # requests served at once
-game_dir = ""                # N++'s NPP folder: the Sys fonts and npp.ico (not shipped with apipp)
+game_dir = ""                # N++'s NPP folder: the Sys fonts (not shipped with apipp)
 palette = "vasquez"          # one of the game's palettes: the default (a visitor may pick another)
 frame = true                 # a frame of tiles around the pages, as around a level in play
-latest_scores = 5            # rows of the latest highscores
+latest_level_scores = 5      # rows of the latest highscores: levels (0: no box)
+latest_episode_scores = 3    # ... episodes
+latest_story_scores = 3      # ... stories
 latest_top = 20              # ... only runs ranked 0th to 19th (0: any)
 latest_userlevels = 5        # rows of the latest userlevels
 latest_refresh = 10          # seconds between reads of those lists

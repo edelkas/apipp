@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <map>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -190,7 +191,13 @@ public:
 		}
 		for (const auto& [k, v] : *table_) {
 			if (known_.count(std::string(k.str())) == 0) {
-				error_ = "[" + name_ + "] has no key \"" + std::string(k.str()) + "\"";
+				// Keys of earlier versions, by what replaced them.
+				static const std::map<std::string, std::string> renamed = {
+					{"web.latest_scores", "latest_level_scores, latest_episode_scores and latest_story_scores (0.13.0)"},
+				};
+				const auto it = renamed.find(name_ + "." + std::string(k.str()));
+				error_ = it != renamed.end() ? "[" + name_ + "] " + std::string(k.str()) + " is now " + it->second
+					: "[" + name_ + "] has no key \"" + std::string(k.str()) + "\"";
 				return;
 			}
 		}
@@ -261,6 +268,9 @@ const std::vector<Field> kFields = {
 
 	{"scores", "campaign_interval", FieldType::Integer, -1, kWeek, Live::Pipeline, APIPP_AT(scores.campaignInterval)},
 	{"scores", "userlevel_interval", FieldType::Integer, -1, kWeek, Live::Pipeline, APIPP_AT(scores.userlevelInterval)},
+	{"scores", "userlevel_newest_every", FieldType::Integer, 0, 1000, Live::Pipeline, APIPP_AT(scores.userlevelNewestEvery)},
+	{"scores", "userlevel_newest_count", FieldType::Integer, 1, 1000000, Live::Pipeline,
+		APIPP_AT(scores.userlevelNewestCount)},
 	{"scores", "replay_interval", FieldType::Integer, -1, kWeek, Live::Pipeline, APIPP_AT(scores.replayInterval)},
 	{"scores", "replay_retry_interval", FieldType::Integer, -1, 86400 * 365, Live::Pipeline,
 		APIPP_AT(scores.replayRetryInterval)},
@@ -276,7 +286,9 @@ const std::vector<Field> kFields = {
 	{"web", "tls_key", FieldType::String, 0, 0, Live::Restart, APIPP_AT(web.tlsKey)},
 	{"web", "threads", FieldType::Integer, 1, 256, Live::Restart, APIPP_AT(web.threads)},
 	{"web", "game_dir", FieldType::String, 0, 0, Live::Restart, APIPP_AT(web.gameDir)},
-	{"web", "latest_scores", FieldType::Integer, 0, 100, Live::Web, APIPP_AT(web.latestScores)},
+	{"web", "latest_level_scores", FieldType::Integer, 0, 100, Live::Web, APIPP_AT(web.latestLevelScores)},
+	{"web", "latest_episode_scores", FieldType::Integer, 0, 100, Live::Web, APIPP_AT(web.latestEpisodeScores)},
+	{"web", "latest_story_scores", FieldType::Integer, 0, 100, Live::Web, APIPP_AT(web.latestStoryScores)},
 	{"web", "latest_top", FieldType::Integer, 0, 1000000, Live::Web, APIPP_AT(web.latestTop)},
 	{"web", "latest_userlevels", FieldType::Integer, 0, 100, Live::Web, APIPP_AT(web.latestUserlevels)},
 	{"web", "latest_refresh", FieldType::Seconds, 1, 86400, Live::Web, APIPP_AT(web.latestRefresh)},

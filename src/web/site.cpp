@@ -69,16 +69,18 @@ std::string emptyRow(const char* text, int columns)
 
 const char* const kBoardPaths[3] = {"/level/", "/episode/", "/story/"};
 
-Box latestScoresBox(const SideData& data)
+// One type's latest highscores, newest first.
+Box latestScoresBox(const SideData& data, int type)
 {
-	Box b = makeBox("Latest highscores", "", 4);
+	static const char* const kTitles[3] = {"Latest level highscores", "Latest episode highscores", "Latest story highscores"};
+	Box b = makeBox(kTitles[type], "", 4);
 	if (!data.listsReady) {
 		b.rows = emptyRow("reading...", 4);
-	} else if (data.scores.empty()) {
+	} else if (data.scores[type].empty()) {
 		b.rows = emptyRow("none yet", 4);
 	}
-	for (const LatestScore& s : data.scores) {
-		const char* path = kBoardPaths[s.type >= 0 && s.type < 3 ? s.type : 0];
+	for (const LatestScore& s : data.scores[type]) {
+		const char* path = kBoardPaths[type];
 		b.rows += row(cell(playerLink(s.playerId, s.player)) +
 			cell("<a href=\"" + std::string(path) + std::to_string(s.boardId) + "\">" + escape(s.board) + "</a>", "nowrap") +
 			cell(ordinal(s.rank), "n") + dateCell(s.time));
@@ -187,7 +189,8 @@ std::string renderBox(const Box& b)
 	if (b.columns > 1) {
 		html += " colspan=\"" + std::to_string(b.columns) + "\"";
 	}
-	html += ">" + escape(b.title) + "</th></tr>\n" + b.rows + "</table>\n";
+	html += ">" + (b.nav.empty() ? std::string() : "<span class=\"nav\">" + b.nav + "</span>") + escape(b.title) + "</th></tr>\n" +
+		b.rows + "</table>\n";
 	return html;
 }
 
@@ -248,7 +251,11 @@ std::string ordinal(uint64_t n)
 
 void addSideBoxes(Page& page, const Site& site, const SideData& data)
 {
-	page.left.push_back(latestScoresBox(data));
+	for (int type = 0; type < 3; type++) {
+		if (data.scoreLists[type]) {
+			page.left.push_back(latestScoresBox(data, type));
+		}
+	}
 	page.left.push_back(latestUserlevelsBox(data));
 	page.right.push_back(searchBox());
 	page.right.push_back(configBox(site));
@@ -679,6 +686,14 @@ Box summaryBox(const BoardSummary& s)
 		(userlevel ? std::to_string(s.id) : s.code) + (s.name.empty() ? std::string() : ": " + s.name);
 	Box b = makeBox(title, rows, 2);
 	b.cls = "form summary";
+	if (!userlevel) {
+		// The previous and next boards of the type, by id (at the right, so
+		// that they stay put whatever the title's length).
+		auto to = [&s](const std::optional<uint32_t>& id, const char* label) {
+			return id ? link(boardPath(s.board), *id, label) : std::string("<a class=\"off\">") + label + "</a>";
+		};
+		b.nav = to(s.prev, "prev") + " " + to(s.next, "next");
+	}
 	return b;
 }
 

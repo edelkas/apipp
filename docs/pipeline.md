@@ -32,8 +32,8 @@ meanwhile (a new ticket ends the previous one: docs/config.md).
 | newest userlevels | `query_levels`, each mode's page 0 | every 300 s | new userlevels, new ++ counts and names |
 | older userlevels | `query_levels`, one older page per mode | every 3600 s | page 1 up; past the last page, back to 1 |
 | campaign boards | `get_scores`, a board's global top 20 | every 20 s | the 4,021 boards with scores: solo levels, solo episodes, co-op levels, co-op episodes, stories (race boards have none); about a day per round |
-| userlevel boards | `get_scores` | every 10 s | every userlevel in id order, round and round; about two weeks per round |
-| replays | `get_replay` | every 5 s | each id from 0 up to the highest known, the three types taking turns |
+| userlevel boards | `get_scores` | every 10 s | every userlevel in id order, round and round; about two weeks per round. 1 read in 10 goes to one of the newest 100 userlevels instead, from the newest down ([below](#the-newest-userlevels)) |
+| replays | `get_replay` | every 5 s | the replays of runs `get_scores` just archived first ([below](#new-runs-replays-first)), then each id from 0 up to the highest known, the three types taking turns |
 
 The intervals are `[userlevels]` and `[scores]` in the config
 (docs/config.md). Each newest and older userlevel task runs per mode (three
@@ -73,6 +73,37 @@ again.
 
 The replay task stops when each type reaches its highest known id, and
 resumes when `get_scores` shows a higher one.
+
+### New runs' replays first
+
+The sweep goes up from 0, a replay a turn (17,280 a day at the default
+5 s), and the level type's ids are in the millions: a new run's replay
+would wait for the sweep for months, its run unsimulated and unranked
+meanwhile. So each run a board's top 20 adds goes into a queue, and the
+replay task takes from it first: then failed replays due again, then the
+sweep. The queue keeps the order the runs came in, each id once, at most
+5,000 (more wait for the sweep, which gets them in time); a replay
+archived meanwhile (by the sweep, say) is dropped from it unasked. A
+request that fails stays first and is asked again at the next turn; one
+that fails every try is noted in `failed_replays` like the sweep's, and
+the sweep's cursor never moves for these. The queue is saved in
+`metadata` (`pipeline_fresh_replays`, `type:id,...`) with the cursors,
+when it changed, so a restart asks for the same ones first.
+
+(Rebuilding it at the start from the runs without a replay was the other
+way: the runs' `timestamp` has no index, and the query took 5 to 23 s on
+the test database's 1.7 million level runs.)
+
+### The newest userlevels
+
+Most runs come in on the newest userlevels, which the round reaches only
+every two weeks or so. So 1 read of the userlevel boards in
+`[scores] userlevel_newest_every` (10) goes to one of the newest
+`userlevel_newest_count` (100), with a cursor of its own: from the
+newest down, then from the newest again (new userlevels join at the top
+of the window). The round's cursor stays where it was. At the defaults
+the newest 100 are read about every 2.8 hours, and the round goes 10%
+slower. Both settings take effect at once from start's prompt.
 
 ## Scheduling
 
@@ -228,6 +259,23 @@ On a terminal that shows ANSI escapes it is redrawn in place every
 false`, until a key is pressed (while it runs, console log lines are held
 back: the log file has them). Elsewhere (stdout a pipe or a file) it is
 printed once.
+
+## Checked (0.13.0, 2026-12-31, the live server, the test database)
+
+`start` on apipp_test with the test account for 4 minutes, at short
+intervals (campaign and userlevel boards 5 s, replays 1 s) and 1 in 3
+userlevel reads among the newest:
+
+- 318 requests (4 failed: one userlevel board the game would not read,
+  passed over after 4 tries, as before); 197 new runs, 147 of them from
+  boards' top 20, their replays queued; 132 asked for first, the sweep
+  having the turns the queue left (64). Of the 197 runs, 182 had their
+  replay, were simulated and ranked within the same 4 minutes.
+- 14 of the 43 userlevel board reads among the newest 100, from 148041
+  down, the round going on from its own cursor; the network report's
+  next requests showing them.
+- The 15 still queued at the end saved; a restart asked for those 15
+  first ("15 waiting" in the plan), then the new ones it found.
 
 ## Checked (2026-12-28, the live server, the test database)
 

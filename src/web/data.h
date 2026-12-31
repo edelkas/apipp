@@ -52,7 +52,9 @@ private:
 };
 
 // The queries, for the thread above (and testable on their own).
-std::vector<LatestScore> readLatestScores(db::Connection& c, int count, int top);
+// The newest ranked runs of one type (0 level, 1 episode, 2 story), by
+// replay id: the server's order.
+std::vector<LatestScore> readLatestScores(db::Connection& c, int type, int count, int top);
 std::vector<LatestUserlevel> readLatestUserlevels(db::Connection& c, int count);
 Stats countStats(db::Connection& c);
 

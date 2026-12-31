@@ -70,6 +70,8 @@ struct Config {
 	struct Scores {
 		int campaignInterval = 20;      // between get_scores of the campaign's boards, round and round
 		int userlevelInterval = 10;     // between get_scores of the userlevels, round and round
+		int userlevelNewestEvery = 10;  // ... 1 in this many goes to one of the newest userlevels (0: none)
+		int userlevelNewestCount = 100; // ... the newest this many, from the newest down, round and round
 		int replayInterval = 5;         // between get_replay requests, up to the highest replay id known
 		int replayRetryInterval = 86400; // before a failed replay (every try) is asked for again; -1 never
 	} scores;
@@ -89,8 +91,10 @@ struct Config {
 		std::string tlsCert;            // PEM certificate (chain) and key: HTTPS when both are given
 		std::string tlsKey;
 		int threads = 8;                // requests served at once
-		std::string gameDir;            // N++'s NPP folder: its Fonts/Sys*.otf and npp.ico ("" none)
-		int latestScores = 5;           // rows of the latest highscores
+		std::string gameDir;            // N++'s NPP folder: its Fonts/Sys*.otf ("" none)
+		int latestLevelScores = 5;      // rows of the latest highscores: levels
+		int latestEpisodeScores = 3;    // ... episodes
+		int latestStoryScores = 3;      // ... stories
 		int latestTop = 20;             // ... only runs ranked this high (0th to 19th); 0 any rank
 		int latestUserlevels = 5;       // rows of the latest userlevels
 		double latestRefresh = 10;      // seconds between reads of those lists

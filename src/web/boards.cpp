@@ -120,6 +120,16 @@ bool readBoardSummary(db::Connection& c, scores::Board board, uint32_t id, Board
 	}
 	}
 	const scores::BoardInfo& b = scores::boardInfo(board);
+	if (board != scores::Board::Userlevel) {
+		const std::vector<db::Row> near = c.query(std::string("SELECT (SELECT MAX(id) FROM ") + b.boards + " WHERE id < " + n +
+			"), (SELECT MIN(id) FROM " + b.boards + " WHERE id > " + n + ")");
+		if (!near.empty() && near[0][0]) {
+			out.prev = static_cast<uint32_t>(number(near[0][0]));
+		}
+		if (!near.empty() && near[0][1]) {
+			out.next = static_cast<uint32_t>(number(near[0][1]));
+		}
+	}
 	const std::vector<db::Row> top = c.query(std::string("SELECT MAX(`rank`) FROM ") + b.scores + " WHERE " + b.column +
 		" = " + n);
 	out.ranked = !top.empty() && top[0][0] ? number(top[0][0]) + 1 : 0;

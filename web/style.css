@@ -228,6 +228,9 @@ table.board tr.columns th {
 
 /* A board's summary: labels, then the values. */
 table.stats th.n { text-align: right; }
+/* A board's previous and next, at its summary's title row's right. */
+th span.nav { float: right; font-weight: normal; margin-left: 1em; }
+th span.nav a { margin-left: 0.5em; }
 /* The scores function: an obsolete run faded, a blacklisted player's struck through. */
 table.board tr.obsolete td { opacity: 0.5; }
 table.board tr.blacklisted td { text-decoration: line-through; }

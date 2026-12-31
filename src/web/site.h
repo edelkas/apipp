@@ -50,7 +50,8 @@ struct LatestUserlevel {
 struct SideData {
 	Stats stats;
 	bool listsReady = false;
-	std::vector<LatestScore> scores;
+	std::vector<LatestScore> scores[3];          // the latest highscores by type: levels, episodes, stories
+	bool scoreLists[3] = {true, true, true};     // ... each shown ([web] latest_*_scores > 0)
 	std::vector<LatestUserlevel> userlevels;
 };
 
@@ -77,6 +78,7 @@ struct Box {
 	// whole inside of the table), with an id and classes of its own.
 	bool own = false;
 	std::string id, cls;
+	std::string nav; // HTML at the title row's right (links), as it is
 };
 
 struct Page {
