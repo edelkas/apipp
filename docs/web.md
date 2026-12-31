@@ -38,7 +38,8 @@ chain, and the key). There is no HTTP-to-HTTPS redirect.
 | `/level/N`, `/episode/N`, `/story/N`, `/userlevel/N` | the board's page ([below](#the-boards-pages)); `?from=R`: the leaderboard at rank R |
 | `/level/N/scores?from=R&count=C` (and the others') | a block of the leaderboard, for site.js |
 | `/level/N/map`, `/userlevel/N/map` | the map, as the editor's file |
-| `/player/N` | the player's page: not there yet (a message) |
+| `/player/N` | the player's page ([below](#a-players-page)) |
+| `/player/N/scores` | the player's scores: not there yet (a message) |
 | `/config?palette=NAME&back=PATH` | the visitor's palette ([below](#the-visitors-palette)), then back to the page |
 | `/style.css`, `/theme.css?p=N`, `/site.js`, `/fonts/...`, `/favicon.ico` | the files the pages use |
 | anything else | 404, in the layout |
@@ -113,7 +114,7 @@ The tabs, per mode (`tab` values; the database's `levels.tab`):
 Results go at most `[web] search_max` (1000) at once, by id; when more
 match, the box says how many and asks to refine the search. Names link to
 the level's, userlevel's or player's page (`/level/N`, `/userlevel/N`,
-`/player/N`; the player's not there yet), the author to theirs.
+`/player/N`), the author to theirs.
 
 In the browser (web/site.js, the only script): a click on a column's
 header sorts by it, again for the other way (equal ones stay by id); the
@@ -198,6 +199,51 @@ page 6-10 ms (45 kB, 4.5 kB gzipped), a block 3-4 ms (37 kB, 1.8 kB
 gzipped). Without the script, the page shows the block whole, with links
 to the blocks around it.
 
+## A player's page
+
+Three boxes in the middle:
+
+| Box | |
+|---|---|
+| Player | ID, name ("not seen yet" for an id only the scores name), *blacklisted since* when they are, userlevels (a link: the search of their maps, `/search?in=userlevels&author=N`), vanilla scores (a link: `/player/N/scores`, not there yet), userlevel scores |
+| Highscoring | the official campaign's runs: 0th, top 5, 10, 20, 50, 100, 500, 1000, points, average rank; in columns all, levels, episodes, stories |
+| Mapping | maps, first and last (name, a link, and the date), most favved (and its favs; the first published of those with the most), favs, average favs |
+
+The score counts are the player's runs not obsolete (their best on each
+board), ranked or not; the tops and the average count ranked ones (a
+blacklisted player's runs have no rank). Points: 20 for a 0th, 19 for a
+1st, down to 1 for a 19th. First and last go by id, the order the server
+published them in.
+
+### Its queries
+
+Each figure is one aggregate over an index, so its cost follows what the
+player has (best runs, maps), not the size of the tables:
+
+- a scores table: `COUNT`, the eight tops as `SUM(rank < N)`, points as
+  `SUM(IF(rank < 20, 20 - rank, 0))` (`rank` is unsigned: `20 - rank`
+  alone overflows) and `SUM(rank)`, over `player_id = N AND obsolete = 0`
+  of `player_best` (`player_id`, `obsolete`, `rank`): a covering range,
+  no row read. One query per table, four in all.
+- the maps: `COUNT`, `SUM(fav_count)`, `MIN(id)`, `MAX(id)`,
+  `MAX(fav_count)` over `player_favs` (`player_id`, `fav_count`), then
+  `MIN(id)` at that fav count (the index's end), then the three maps by
+  primary key.
+
+Schema 6 brings both indexes (`apipp upgrade`: 5.4 s on the test
+database, 2 million runs). Measured (MySQL 9.7, Windows, three runs):
+
+| Player | Query | Before (`player_board`) | After |
+|---|---|---|---|
+| synthetic: 46,891 level runs, 4,690 best | level scores | ~1.0 s | 50-60 ms |
+| the test database's most runs (3,938) | level scores | 90-130 ms | 28-33 ms |
+| the test database's most maps (3,635) | maps | 76 ms (+56 for the most favved, a sort) | 17 ms (+5) |
+
+Whole pages (end to end, warm): 8-26 ms. The cost: one more index to keep
+as ranks change; re-ranking all 200,000 runs of the synthetic board took
+10-11.6 s with it against 8.6-8.7 s without, and a usual refresh moves far
+fewer ranks.
+
 ## The visitor's palette
 
 The Config box offers the game's 123 palettes by name (case aside), and
@@ -261,6 +307,19 @@ allowing only the site's own files (no inline scripts or styles), `Referrer-Poli
 `no-cache`; fonts a week, the icon a day. `[web] threads` (8) requests at
 once; idle connections close after 5 s. DEBUG logs every request (method,
 path, status, size, the visitor's address).
+
+## Checked (0.11.0, 2026-12-31)
+
+- The pages (`apipp_tests --serve`) of the test database's player with the
+  most runs and of its most prolific mapper, against SQL written
+  separately (the three tables as one UNION, `AVG`, `ORDER BY` with
+  `LIMIT`): every figure equal. No obsolete run holds a rank (the index
+  relies on it). 404 for none.
+- A synthetic player in the scratch database, with three synthetic maps:
+  the page in headless Chrome; the userlevels link's search (the author
+  alone) finds the three.
+- Unit tests: the page rendered from its figures (links, the columns,
+  averages, none, blacklisted).
 
 ## Checked (0.10.0, 2026-12-30)
 

@@ -702,4 +702,80 @@ std::string boardBlock(const std::vector<BoardRun>& runs, scores::Board, uint64_
 	return html + "</tbody></table>\n";
 }
 
+namespace {
+
+std::string fraction(uint64_t sum, uint64_t count)
+{
+	if (count == 0) {
+		return "<span class=\"dim\">none</span>";
+	}
+	char text[32];
+	std::snprintf(text, sizeof text, "%.2f", static_cast<double>(sum) / static_cast<double>(count));
+	return text;
+}
+
+std::string mapCell(const std::optional<MapRef>& m, bool favs)
+{
+	if (!m) {
+		return "<span class=\"dim\">none</span>";
+	}
+	return link("/userlevel/", m->id, escape(m->name)) + " <span class=\"dim\">" +
+		(favs ? app::thousandsOf(m->favs) + (m->favs == 1 ? " fav" : " favs") : escape(m->time.substr(0, 10))) + "</span>";
+}
+
+} // namespace
+
+Page playerPage(const Site& site, const SideData& data, const PlayerSummary& p)
+{
+	Page page;
+	page.title = p.name && !p.name->empty() ? *p.name : "player " + std::to_string(p.id);
+	const std::string id = std::to_string(p.id);
+	// Who.
+	std::string rows = field("ID", id) + field("name", p.name && !p.name->empty() ? escape(*p.name)
+		: std::string("<span class=\"dim\">not seen yet</span>"));
+	if (!p.blacklistedSince.empty()) {
+		rows += field("blacklisted", "since " + escape(p.blacklistedSince) + " <span class=\"dim\">(off the leaderboards)</span>");
+	}
+	rows += field("userlevels", "<a href=\"/search?in=userlevels&amp;author=" + id + "\">" + app::thousandsOf(p.maps) + "</a>");
+	rows += field("vanilla scores", "<a href=\"/player/" + id + "/scores\">" + app::thousandsOf(p.campaign.best) + "</a>");
+	rows += field("userlevel scores", app::thousandsOf(p.userlevelScores));
+	Box who = makeBox("Player " + (p.name && !p.name->empty() ? *p.name : id), rows, 2);
+	who.cls = "form summary";
+	page.middle.push_back(who);
+
+	// The campaign's highscores: all, then by kind.
+	const HighscoreStats* kinds[4] = {&p.campaign, &p.levels, &p.episodes, &p.stories};
+	std::string table = "<tr class=\"columns\"><th></th><th class=\"n\">all</th><th class=\"n\">levels</th>"
+		"<th class=\"n\">episodes</th><th class=\"n\">stories</th></tr>\n";
+	auto line = [&table, &kinds](const std::string& label, auto value) {
+		table += "<tr><td class=\"label\">" + label + "</td>";
+		for (const HighscoreStats* s : kinds) {
+			table += "<td class=\"n\">" + value(*s) + "</td>";
+		}
+		table += "</tr>\n";
+	};
+	for (int i = 0; i < kTopCount; i++) {
+		line(i == 0 ? std::string("0th") : "top " + std::to_string(kTops[i]),
+			[i](const HighscoreStats& s) { return app::thousandsOf(s.tops[i]); });
+	}
+	line("points", [](const HighscoreStats& s) { return app::thousandsOf(s.points); });
+	line("average rank", [](const HighscoreStats& s) { return fraction(s.rankSum, s.ranked); });
+	Box scores = makeBox("Highscoring", table, 5);
+	scores.cls = "form summary stats";
+	page.middle.push_back(scores);
+
+	// The maps.
+	std::string maps = field("maps", app::thousandsOf(p.maps));
+	maps += field("first", mapCell(p.first, false));
+	maps += field("last", mapCell(p.last, false));
+	maps += field("most favved", mapCell(p.mostFavved, true));
+	maps += field("favs", app::thousandsOf(p.favs));
+	maps += field("average favs", fraction(p.favs, p.maps));
+	Box mapping = makeBox("Mapping", maps, 2);
+	mapping.cls = "form summary";
+	page.middle.push_back(mapping);
+	addSideBoxes(page, site, data);
+	return page;
+}
+
 } // namespace web

@@ -227,6 +227,7 @@ table.board tr.columns th {
 }
 
 /* A board's summary: labels, then the values. */
+table.stats th.n { text-align: right; }
 table.summary td.label {
 	width: 1%;
 	white-space: nowrap;

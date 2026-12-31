@@ -852,11 +852,11 @@ void testWeb()
 	CHECK(away && away->status == 303 && away->get_header_value("Location") == "/");
 	auto nope = client.Get("/config?palette=nope");
 	CHECK(nope && nope->status == 400 && nope->get_header_value("Set-Cookie").empty());
-	auto withCookie = client.Get("/player/3", httplib::Headers{{"Cookie", "x=1; palette=Classic"}});
+	auto withCookie = client.Get("/player/3/scores", httplib::Headers{{"Cookie", "x=1; palette=Classic"}});
 	CHECK(withCookie && withCookie->status == 200 && withCookie->body.find("player 3") != std::string::npos &&
 		withCookie->body.find("/theme.css?p=" + std::to_string(classic) + "&amp;v=") != std::string::npos &&
 		withCookie->body.find("<option value=\"classic\" selected>") != std::string::npos &&
-		withCookie->body.find("name=\"back\" value=\"/player/3\"") != std::string::npos);
+		withCookie->body.find("name=\"back\" value=\"/player/3/scores\"") != std::string::npos);
 	// The palettes by name (case aside), the default first.
 	if (withCookie) {
 		std::vector<std::string> names;
@@ -935,6 +935,8 @@ void testWeb()
 	CHECK(bigId && (bigId->status == 404 || bigId->status == 503));
 	auto player = client.Get("/player/x");
 	CHECK(player && player->status == 404);
+	auto noDb = client.Get("/player/3");
+	CHECK(noDb && noDb->status == 503);
 	server.stop();
 }
 
@@ -1082,6 +1084,58 @@ void testBoardPage()
 		uh.find("<a href=\"/player/7\"><span class=\"dim\">player 7</span></a>") != std::string::npos &&
 		uh.find("2021-05-06 07:08 UTC") != std::string::npos && uh.find("<td class=\"label\">favs</td><td>12</td>") != std::string::npos &&
 		uh.find("no map in the database") != std::string::npos && uh.find("label\">code") == std::string::npos);
+}
+
+// A player's page, rendered from its figures.
+void testPlayerPage()
+{
+	web::HighscoreStats a;
+	a.best = 10;
+	a.ranked = 4;
+	a.tops[0] = 1;
+	a.tops[7] = 4;
+	a.points = 25;
+	a.rankSum = 30;
+	web::HighscoreStats b = a;
+	b += a;
+	CHECK(b.best == 20 && b.ranked == 8 && b.tops[0] == 2 && b.tops[7] == 8 && b.points == 50 && b.rankSum == 60);
+	web::Site site;
+	web::SideData side;
+	web::PlayerSummary p;
+	p.id = 42;
+	p.name = "a <name>";
+	p.levels = a;
+	p.episodes = a;
+	p.campaign = b;
+	p.userlevelScores = 1234;
+	p.maps = 3;
+	p.favs = 10;
+	p.first = web::MapRef{100, "first <map>", "2020-01-02 03:04", 1};
+	p.last = web::MapRef{300, "last", "2021-05-06 07:08", 2};
+	p.mostFavved = web::MapRef{200, "best", "2020-07-08 09:10", 7};
+	const std::string html = web::renderPage(site, web::playerPage(site, side, p));
+	CHECK(html.find("<title>API++ :: a &lt;name&gt;</title>") != std::string::npos && html.find("Player a &lt;name&gt;") != std::string::npos);
+	CHECK(html.find("<a href=\"/search?in=userlevels&amp;author=42\">3</a>") != std::string::npos &&
+		html.find("<a href=\"/player/42/scores\">20</a>") != std::string::npos && html.find("1,234") != std::string::npos);
+	// The highscores: all, levels, episodes, stories.
+	CHECK(html.find("<td class=\"label\">0th</td><td class=\"n\">2</td><td class=\"n\">1</td><td class=\"n\">1</td>"
+		"<td class=\"n\">0</td>") != std::string::npos);
+	CHECK(html.find("<td class=\"label\">top 1000</td><td class=\"n\">8</td>") != std::string::npos &&
+		html.find("<td class=\"label\">points</td><td class=\"n\">50</td>") != std::string::npos);
+	CHECK(html.find("<td class=\"label\">average rank</td><td class=\"n\">7.50</td><td class=\"n\">7.50</td>"
+		"<td class=\"n\">7.50</td><td class=\"n\"><span class=\"dim\">none</span></td>") != std::string::npos);
+	// The maps.
+	CHECK(html.find("<a href=\"/userlevel/100\">first &lt;map&gt;</a> <span class=\"dim\">2020-01-02</span>") != std::string::npos &&
+		html.find("<a href=\"/userlevel/200\">best</a> <span class=\"dim\">7 favs</span>") != std::string::npos &&
+		html.find("<td class=\"label\">average favs</td><td>3.33</td>") != std::string::npos);
+	CHECK(html.find("blacklisted") == std::string::npos);
+	web::PlayerSummary none;
+	none.id = 7;
+	none.blacklistedSince = "2024-01-01";
+	const std::string nh = web::renderPage(site, web::playerPage(site, side, none));
+	CHECK(nh.find("not seen yet") != std::string::npos && nh.find("since 2024-01-01") != std::string::npos &&
+		nh.find("<td class=\"label\">first</td><td><span class=\"dim\">none</span>") != std::string::npos &&
+		nh.find("<td class=\"label\">average favs</td><td><span class=\"dim\">none</span>") != std::string::npos);
 }
 
 // The search: its parameters, patterns, and pages (no database).
@@ -1410,6 +1464,7 @@ int main(int argc, char** argv)
 	testSearch();
 	testMap();
 	testBoardPage();
+	testPlayerPage();
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures == 0 ? 0 : 1;
 }

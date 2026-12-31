@@ -100,6 +100,8 @@ const char* const kTables[] = {
 	" `timestamp` DATETIME NOT NULL,"
 	" updated_at DATETIME NOT NULL,"
 	" scores INT UNSIGNED NOT NULL DEFAULT 0,"
+	// A player's maps, their favs read off the index (the player's page).
+	" INDEX player_favs (player_id, fav_count),"
 	" FOREIGN KEY (player_id) REFERENCES players (id))",
 
 	// Map data of levels and userlevels (one id space): the level block
@@ -136,8 +138,11 @@ std::string scoresTable(const char* name, const char* board, const char* boardTa
 			" parent_id INT UNSIGNED NULL,";
 	}
 	// The board in rank order; a player's runs on a board.
+	// The board in rank order; a player's runs on a board; a player's best
+	// runs with their ranks, read off the index (the player's page).
 	sql += std::string(" INDEX board_rank (") + board + ", `rank`)," +
 		" INDEX player_board (player_id, " + board + ")," +
+		" INDEX player_best (player_id, obsolete, `rank`)," +
 		" FOREIGN KEY (player_id) REFERENCES players (id)," +
 		" FOREIGN KEY (" + board + ") REFERENCES " + boardTable + " (id))";
 	return sql;
@@ -218,8 +223,29 @@ std::vector<std::vector<std::string>> upgradeSteps()
 		{"ALTER TABLE aliases MODIFY replaced_at DATETIME NULL"}, // 2 -> 3: an alias's time can be unknown
 		{kOrphanReplays},                                         // 3 -> 4: replays of unknown boards
 		{kFailedReplays},                                         // 4 -> 5: replays that failed every try
+		{
+			// 5 -> 6: the indexes of the player's page.
+			"+index level_scores player_best (player_id, obsolete, `rank`)",
+			"+index episode_scores player_best (player_id, obsolete, `rank`)",
+			"+index story_scores player_best (player_id, obsolete, `rank`)",
+			"+index userlevel_scores player_best (player_id, obsolete, `rank`)",
+			"+index userlevels player_favs (player_id, fav_count)",
+			"-index userlevels player_id", // (the foreign key's own: player_favs serves it now)
+		},
 	};
 }
+
+bool indexExists(Connection& c, const std::string& table, const std::string& name)
+{
+	return !c.query("SELECT 1 FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = " +
+		c.quote(table) + " AND index_name = " + c.quote(name) + " LIMIT 1").empty();
+}
+
+// An upgrade's statement. "+index TABLE NAME (COLUMNS)" adds an index and
+// "-index TABLE NAME" drops one, each only when needed, so that a step
+// that stopped part way can run again; CREATE TABLE IF NOT EXISTS creates
+// what is missing; anything else runs as it is.
+void runUpgradeStatement(Connection& c, const std::string& sql);
 
 std::string tableName(const std::string& sql)
 {
@@ -245,6 +271,26 @@ int createMissing(Connection& c, const std::vector<std::string>& statements)
 		}
 	}
 	return created;
+}
+
+void runUpgradeStatement(Connection& c, const std::string& sql)
+{
+	const bool add = sql.compare(0, 7, "+index ") == 0, drop = sql.compare(0, 7, "-index ") == 0;
+	if (add || drop) {
+		const size_t tableEnd = sql.find(' ', 7);
+		const std::string table = sql.substr(7, tableEnd - 7);
+		const size_t nameEnd = sql.find(' ', tableEnd + 1);
+		const std::string name = sql.substr(tableEnd + 1, nameEnd == std::string::npos ? std::string::npos : nameEnd - tableEnd - 1);
+		if (add && !indexExists(c, table, name)) {
+			c.exec("ALTER TABLE " + table + " ADD INDEX " + name + " " + sql.substr(nameEnd + 1));
+		} else if (drop && indexExists(c, table, name)) {
+			c.exec("ALTER TABLE " + table + " DROP INDEX " + name);
+		}
+	} else if (sql.compare(0, 27, "CREATE TABLE IF NOT EXISTS ") == 0) {
+		createMissing(c, {sql});
+	} else {
+		c.exec(sql);
+	}
 }
 
 } // namespace
@@ -320,11 +366,7 @@ bool upgradeSchema(Connection& c, std::string& message)
 		// part way leaves the version as it was, and its statements can
 		// run again (CREATE TABLE IF NOT EXISTS, an ALTER to the same end).
 		for (const std::string& sql : steps[static_cast<size_t>(v - 1)]) {
-			if (sql.compare(0, 27, "CREATE TABLE IF NOT EXISTS ") == 0) {
-				createMissing(c, {sql});
-			} else {
-				c.exec(sql);
-			}
+			runUpgradeStatement(c, sql);
 		}
 		setMetadata(c, kKeySchemaVersion, std::to_string(v + 1));
 		setMetadata(c, std::string(kKeyUpgradedAt) + "_" + std::to_string(v + 1), c.scalar("SELECT UTC_TIMESTAMP()"));

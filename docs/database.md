@@ -22,7 +22,9 @@ Conventions:
 - `scores` columns are denormalized: the count of non-obsolete scores of
   players not blacklisted, kept up to date ([scores.md](scores.md)).
 
-Schema version 5. Version 4 had no `failed_replays`; version 3 had no
+Schema version 6. Version 5 lacked the indexes of the player's page
+(`player_best` on the scores tables, `player_favs` on `userlevels`, which
+replaced the foreign key's own `player_id`); version 4 had no `failed_replays`; version 3 had no
 `orphan_replays`; version 2 had `aliases.replaced_at` NOT NULL; version 1
 had no scores and replays tables.
 
@@ -111,6 +113,10 @@ the newest pages and a slow sweep of the older ones).
 A userlevel row is written only when a field differs from the list; then
 `updated_at` is set.
 
+Index: `player_favs` (`player_id`, `fav_count`), for an author's maps:
+counted, their favs summed, the first, last and most favved, all off the
+index (the id follows in it). It serves the foreign key too.
+
 ## map_data
 
 | Column | Type | |
@@ -188,8 +194,11 @@ One row per run ever seen on a board, kept when the player improves
 | `parent_type` | TINYINT UNSIGNED NULL | `level_scores` only: 1 episode, 2 story, for a run unfolded from one |
 | `parent_id` | INT UNSIGNED NULL | `level_scores` only: that run's replay id |
 
-Indexes: (board, `rank`) for a board in order, (`player_id`, board) for a
-player's runs. Only `score`, `frame_count`, `gold_count`, `engine`,
+Indexes: `board_rank` (board, `rank`) for a board in order, `player_board`
+(`player_id`, board) for a player's runs on a board, `player_best`
+(`player_id`, `obsolete`, `rank`) for a player's best runs and their ranks
+without reading the rows (the player's page: [web.md](web.md#a-players-page);
+an obsolete run has no rank). Only `score`, `frame_count`, `gold_count`, `engine`,
 `rank`, `tied_rank` and `obsolete` change after a run is added, and
 `og_score` once: a run first seen through `get_replay` has none until a
 board lists it.

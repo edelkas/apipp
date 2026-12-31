@@ -12,6 +12,7 @@
 #include "levels/map.h"
 #include "web/boards.h"
 #include "web/palettes.h"
+#include "web/players.h"
 #include "web/search.h"
 
 // web/style.css, built in (cmake/embed.cmake).
@@ -464,11 +465,35 @@ void WebServer::routes()
 			res.set_content(levels::editorFile(block), "application/octet-stream");
 		});
 	}
-	// A player's page: not there yet.
+	// A player's page.
 	s.Get("/player/(\\d{1,10})", [this, page](const httplib::Request& req, httplib::Response& res) {
 		const Site site = siteFor(req, *look());
-		page(res, site, messagePage(site, side(), 200, "player " + req.matches[1].str(), "",
-			"Not available yet: the player's page comes in a later version."));
+		uint32_t id = 0;
+		const bool valid = boardId(req, id);
+		if (pool_ == nullptr) {
+			page(res, site, messagePage(site, side(), 503, "player", "", "The database is not available."));
+			return;
+		}
+		PlayerSummary player;
+		bool found = false;
+		try {
+			found = valid && pool_->run([&](db::Connection& c) { return readPlayerSummary(c, id, player); });
+		} catch (const db::Error& e) {
+			APIPP_LOG_WARNING("web: player %u: %s", id, e.what());
+			page(res, site, messagePage(site, side(), 503, "player", "", "The database failed (logged). Try again later."));
+			return;
+		}
+		if (!found) {
+			page(res, site, messagePage(site, side(), 404, "not found", "", "There is no player " + req.matches[1].str() + "."));
+			return;
+		}
+		page(res, site, playerPage(site, side(), player));
+	});
+	// A player's scores: not there yet.
+	s.Get("/player/(\\d{1,10})/scores", [this, page](const httplib::Request& req, httplib::Response& res) {
+		const Site site = siteFor(req, *look());
+		page(res, site, messagePage(site, side(), 200, "player " + req.matches[1].str() + "'s scores", "",
+			"Not available yet: the player's scores come in a later version."));
 	});
 	s.Get("/site.js", [this](const httplib::Request&, httplib::Response& res) {
 		res.set_header("Cache-Control", kForever);
