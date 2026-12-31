@@ -34,6 +34,7 @@
 #include "levels/fixture.h"
 #include "levels/level_list.h"
 #include "levels/map.h"
+#include "levels/replay.h"
 #include "scores/ngine.h"
 #include "scores/runs.h"
 #include "util/files.h"
@@ -42,6 +43,7 @@
 #include "web/data.h"
 #include "web/palettes.h"
 #include "web/pool.h"
+#include "web/score.h"
 #include "web/search.h"
 #include "web/server.h"
 #include "web/site.h"
@@ -953,6 +955,14 @@ void testWeb()
 	auto icon = client.Get("/favicon.ico"); // (web/favicon.ico: no game_dir needed)
 	CHECK(icon && icon->status == 200 && icon->get_header_value("Content-Type") == "image/x-icon" && icon->body.size() > 1000 &&
 		icon->body.compare(0, 4, std::string("\0\0\1\0", 4)) == 0);
+	// A run's page and downloads: no database, 503; a type that is none, no page.
+	auto run = client.Get("/score/level/777");
+	CHECK(run && run->status == 503 && run->body.find("The database is not available.") != std::string::npos);
+	auto runReplay = client.Get("/score/episode/88/replay");
+	auto runAttract = client.Get("/score/userlevel/5/attract");
+	CHECK(runReplay && runReplay->status == 503 && runAttract && runAttract->status == 503);
+	auto notType = client.Get("/score/race/1");
+	CHECK(notType && notType->status == 404);
 	auto rankings = client.Get("/rankings");
 	CHECK(rankings && rankings->status == 200 && rankings->body.find("Not available yet") != std::string::npos &&
 		rankings->body.find("<a href=\"/rankings\" class=\"current\">") != std::string::npos);
@@ -1112,13 +1122,17 @@ void testBoardPage()
 	CHECK(html.find("data-src=\"/level/12/scores\" data-total=\"250\" data-from=\"100\" data-start=\"120\" data-block=\"100\" "
 		"data-page=\"20\"") != std::string::npos);
 	CHECK(html.find("<tr data-rank=\"100\"><td class=\"n\">100th</td><td class=\"n\">777</td><td><a href=\"/player/5\">p&lt;1&gt;</a>"
-		"</td><td class=\"n\" title=\"by ngine 0.6.0, model 2026-x86; the server&#39;s: 91.900\">91.900</td><td class=\"n\">3000</td>"
+		"</td><td class=\"n\" title=\"by ngine 0.6.0, model 2026-x86; the server&#39;s: 91.900\"><a href=\"/score/level/777\">91.900</a></td>"
+		"<td class=\"n\">3000</td>"
 		"<td class=\"n\">2</td><td class=\"nowrap\" title=\"2026-12-30 10:11 UTC\">2026-12-30</td></tr>") != std::string::npos);
 	CHECK(html.find("title=\"tied: the same score as the 100th\">101st</td>") != std::string::npos);
 	CHECK(html.find("title=\"part of episode run 4242: this level&#39;s part of that run, unfolded from its replay\">4242*</td>") !=
 		std::string::npos && html.find("the server&#39;s: none (an unfolded run)") != std::string::npos);
-	CHECK(html.find("the server&#39;s: 91.900 (they differ)\">91.917*</td>") != std::string::npos);
-	CHECK(html.find("title=\"the server&#39;s: not simulated (no replay)\">91.900</td><td class=\"n\"></td>") != std::string::npos);
+	CHECK(html.find("the server&#39;s: 91.900 (they differ)\"><a href=\"/score/level/778\">91.917*</a></td>") != std::string::npos);
+	CHECK(html.find("title=\"the server&#39;s: not simulated (no replay)\"><a href=\"/score/level/779\">91.900</a></td>"
+		"<td class=\"n\"></td>") != std::string::npos);
+	// An unfolded run's score links to its own page, by its made id.
+	CHECK(html.find("<a href=\"/score/level/4294967301\">") != std::string::npos);
 	// Without the script: a block per page.
 	CHECK(html.find("<a href=\"/level/12?from=0\">first</a> <a href=\"/level/12?from=0\">prev</a> <span>101-104 of 250</span> "
 		"<a href=\"/level/12?from=200\">next</a> <a href=\"/level/12?from=200\">last</a>") != std::string::npos);
@@ -1176,9 +1190,11 @@ void testPlayerPage()
 	web::PlayerSummary p;
 	p.id = 42;
 	p.name = "a <name>";
-	p.levels = a;
-	p.episodes = a;
+	p.levels[0] = a;   // solo levels
+	p.episodes[0] = a; // solo episodes
+	p.levels[1] = a;   // co-op levels
 	p.campaign = b;
+	p.campaign += a;
 	p.userlevelScores = 1234;
 	p.maps = 3;
 	p.favs = 10;
@@ -1188,14 +1204,24 @@ void testPlayerPage()
 	const std::string html = web::renderPage(site, web::playerPage(site, side, p));
 	CHECK(html.find("<title>API++ :: a &lt;name&gt;</title>") != std::string::npos && html.find("Player a &lt;name&gt;") != std::string::npos);
 	CHECK(html.find("<a href=\"/search?in=userlevels&amp;author=42\">3</a>") != std::string::npos &&
-		html.find("<a href=\"/scores?player=42\">20</a>") != std::string::npos && html.find("1,234") != std::string::npos);
-	// The highscores: all, levels, episodes, stories.
-	CHECK(html.find("<td class=\"label\">0th</td><td class=\"n\">2</td><td class=\"n\">1</td><td class=\"n\">1</td>"
-		"<td class=\"n\">0</td>") != std::string::npos);
-	CHECK(html.find("<td class=\"label\">top 1000</td><td class=\"n\">8</td>") != std::string::npos &&
-		html.find("<td class=\"label\">points</td><td class=\"n\">50</td>") != std::string::npos);
-	CHECK(html.find("<td class=\"label\">average rank</td><td class=\"n\">7.50</td><td class=\"n\">7.50</td>"
-		"<td class=\"n\">7.50</td><td class=\"n\"><span class=\"dim\">none</span></td>") != std::string::npos);
+		html.find("<a href=\"/scores?player=42\">30</a>") != std::string::npos && html.find("1,234") != std::string::npos);
+	// The highscores by mode: solo (levels, episodes, all), co-op (the
+	// same), hardcore (stories).
+	CHECK(html.find("<th class=\"group\" colspan=\"3\">solo</th><th class=\"group\" colspan=\"3\">coop</th>"
+		"<th class=\"group\">hardcore</th>") != std::string::npos);
+	auto cells = [](std::vector<std::string> v) {
+		std::string s;
+		for (const std::string& x : v) {
+			s += "<td class=\"n\">" + x + "</td>";
+		}
+		return s;
+	};
+	const std::string dimNone = "<span class=\"dim\">none</span>";
+	CHECK(html.find("<td class=\"label\">0th</td>" + cells({"1", "1", "2", "1", "0", "1", "0"}) + "</tr>") != std::string::npos);
+	CHECK(html.find("<td class=\"label\">top 1000</td>" + cells({"4", "4", "8", "4", "0", "4", "0"})) != std::string::npos &&
+		html.find("<td class=\"label\">points</td>" + cells({"25", "25", "50", "25", "0", "25", "0"})) != std::string::npos);
+	CHECK(html.find("<td class=\"label\">average rank</td>" + cells({"7.50", "7.50", "7.50", "7.50", dimNone, "7.50", dimNone})) !=
+		std::string::npos);
 	// The maps.
 	CHECK(html.find("<a href=\"/userlevel/100\">first &lt;map&gt;</a> <span class=\"dim\">2020-01-02</span>") != std::string::npos &&
 		html.find("<a href=\"/userlevel/200\">best</a> <span class=\"dim\">7 favs</span>") != std::string::npos &&
@@ -1208,6 +1234,257 @@ void testPlayerPage()
 	CHECK(nh.find("not seen yet") != std::string::npos && nh.find("since 2024-01-01") != std::string::npos &&
 		nh.find("<td class=\"label\">first</td><td><span class=\"dim\">none</span>") != std::string::npos &&
 		nh.find("<td class=\"label\">average favs</td><td><span class=\"dim\">none</span>") != std::string::npos);
+}
+
+// A serialized level replay, as Replay::serializeNoMalloc writes it: per
+// player recorded, its inputs (all the same length).
+std::string levelReplayOf(const std::vector<std::string>& players, unsigned mode, unsigned levelId, unsigned char type = 1)
+{
+	auto put = [](std::string& s, uint32_t v) {
+		for (int i = 0; i < 4; i++) {
+			s += static_cast<char>((v >> (8 * i)) & 0xff);
+		}
+	};
+	const uint32_t frames = players.empty() ? 0 : static_cast<uint32_t>(players[0].size());
+	std::string s(1, static_cast<char>(type));
+	put(s, static_cast<uint32_t>(0x1a + 4 * players.size() + frames * players.size()));
+	put(s, 1);
+	put(s, frames);
+	put(s, levelId);
+	put(s, mode);
+	put(s, 0);
+	s += static_cast<char>(players.size() == 2 ? 3 : 1);
+	for (size_t i = 0; i < players.size(); i++) {
+		put(s, 0xffffffffu);
+	}
+	for (const std::string& p : players) {
+		s += p;
+	}
+	return s;
+}
+
+std::string zlibOf(const std::string& raw)
+{
+	uLongf size = compressBound(static_cast<uLong>(raw.size()));
+	std::string z(size, '\0');
+	compress(reinterpret_cast<Bytef*>(&z[0]), &size, reinterpret_cast<const Bytef*>(raw.data()), static_cast<uLong>(raw.size()));
+	z.resize(size);
+	return z;
+}
+
+// Replays read: inflated, split into level replays, their inputs as runs.
+void testReplay()
+{
+	const std::string inputs("\0\0\2\2\3\7\4\5\6\1", 10);
+	const std::vector<levels::InputRun> runs = levels::inputRuns(inputs);
+	CHECK(runs.size() == 8 && runs[0].start == 1 && runs[0].end == 2 && runs[0].length() == 2 && runs[0].input == 0 &&
+		runs[1].start == 3 && runs[1].end == 4 && runs[1].input == 2 && runs[7].start == 10 && runs[7].end == 10 && runs[7].input == 1);
+	CHECK(levels::inputRuns(std::string("\x0a\x02", 2)).size() == 1); // (bits above the three ignored)
+	CHECK(levels::inputRuns("").empty());
+	const char* names[8] = {"-", "J", "R", "RJ", "L", "LJ", "LR", "LRJ"};
+	bool named = true;
+	for (unsigned i = 0; i < 8; i++) {
+		named = named && levels::inputName(static_cast<unsigned char>(i)) == names[i];
+	}
+	CHECK(named);
+
+	const std::string solo = levelReplayOf({inputs}, 0, 12);
+	levels::LevelReplay level;
+	std::string error;
+	CHECK(levels::readLevelReplay(solo, level, error) && level.frames == 10 && level.gameMode == 0 &&
+		level.playerIds.size() == 1 && level.playerIds[0] == -1 && level.inputs.size() == 1 && level.inputs[0] == inputs);
+	const std::string coop = levelReplayOf({"\2\2\2", "\1\1\4"}, 1, 12);
+	CHECK(levels::readLevelReplay(coop, level, error) && level.gameMode == 1 && level.inputs.size() == 2 &&
+		level.inputs[1] == "\1\1\4");
+	CHECK(!levels::readLevelReplay(solo.substr(0, 20), level, error) && !error.empty());
+	std::string bad = solo;
+	bad[9] = 11; // 11 frames said, 10 there
+	CHECK(!levels::readLevelReplay(bad, level, error) && error.find("frames") != std::string::npos);
+	bad = solo;
+	bad[0] = 3; // no such type
+	CHECK(!levels::readLevelReplay(bad, level, error));
+
+	// Split: a level's one; an episode's five; a story's 25.
+	std::vector<std::string> parts;
+	CHECK(levels::splitReplay(solo, parts, error) && parts.size() == 1 && parts[0] == solo);
+	auto put = [](std::string& s, uint32_t v) {
+		for (int i = 0; i < 4; i++) {
+			s += static_cast<char>((v >> (8 * i)) & 0xff);
+		}
+	};
+	std::string episode;
+	put(episode, 0xffc0038eu);
+	std::vector<std::string> five;
+	for (int i = 0; i < 5; i++) {
+		five.push_back(levelReplayOf({std::string(static_cast<size_t>(i + 1), '\2')}, 0, static_cast<unsigned>(i), 1));
+		put(episode, static_cast<uint32_t>(five.back().size()));
+	}
+	for (const std::string& f : five) {
+		episode += f;
+	}
+	CHECK(levels::splitReplay(episode, parts, error) && parts == five);
+	CHECK(!levels::splitReplay(episode.substr(0, episode.size() - 1), parts, error) && parts.empty() &&
+		error.find("past its end") != std::string::npos);
+	CHECK(!levels::splitReplay(episode.substr(0, 10), parts, error));
+	std::string story, body;
+	put(story, 0xff3800ceu);
+	std::vector<std::string> many;
+	for (int i = 0; i < 25; i++) {
+		many.push_back(levelReplayOf({std::string(static_cast<size_t>(i % 3 + 1), '\1')}, 0, static_cast<unsigned>(i), 2));
+		body += many.back();
+	}
+	put(story, static_cast<uint32_t>(body.size()));
+	for (const std::string& m : many) {
+		put(story, static_cast<uint32_t>(m.size()));
+	}
+	story += body;
+	CHECK(levels::splitReplay(story, parts, error) && parts == many);
+
+	// Inflated as stored.
+	std::string raw;
+	CHECK(levels::inflateReplay(zlibOf(story), raw, error) && raw == story);
+	CHECK(!levels::inflateReplay("not zlib", raw, error) && raw.empty() && !error.empty());
+	CHECK(!levels::inflateReplay(zlibOf(story).substr(0, 20), raw, error)); // (cut short)
+
+	// The attract file: two sizes, the level block, the level replay.
+	const std::string attract = levels::attractFile("BLOCK", solo);
+	CHECK(attract.size() == 8 + 5 + solo.size() && attract.compare(0, 8, std::string("\5\0\0\0", 4) +
+		std::string(1, static_cast<char>(solo.size())) + std::string("\0\0\0", 3)) == 0 && attract.substr(8, 5) == "BLOCK" &&
+		attract.substr(13) == solo);
+	CHECK(web::attractFileName(12) == "12" && web::attractFileName(148041) == "16969");
+
+	// Made ids.
+	int type = 0;
+	uint32_t parent = 0;
+	unsigned index = 0;
+	CHECK(web::unfoldedParts(scores::unfoldedId(2, 680959, 24), type, parent, index) && type == 2 && parent == 680959 &&
+		index == 24);
+	CHECK(web::unfoldedParts(scores::unfoldedId(1, 4294967295u, 4), type, parent, index) && type == 1 &&
+		parent == 4294967295u && index == 4);
+	CHECK(!web::unfoldedParts(5960000, type, parent, index));
+	CHECK(web::scorePath(scores::Board::Userlevel, 5) == "/score/userlevel/5" &&
+		web::scorePath(scores::Board::Level, scores::unfoldedId(1, 7, 3)) == "/score/level/1000000000703");
+}
+
+// A run's page: its fields, the downloads, the analysis.
+void testScorePage()
+{
+	web::Site site;
+	web::SideData side;
+	web::ScoreDetail d;
+	d.board = scores::Board::Level;
+	d.mode = 0;
+	d.name = "a <level>";
+	web::BoardRun& r = d.run;
+	r.id = 777;
+	r.boardId = 12;
+	r.code = "SI-A-02-02";
+	r.rank = 3;
+	r.tiedRank = 2;
+	r.ranked = true;
+	r.playerId = 5;
+	r.player = "p<1>";
+	r.score = 5514;
+	r.ogScore = 5514;
+	r.frames = 10;
+	r.gold = 2;
+	r.engine = "ngine 0.6.0 2026-x86";
+	r.time = "2026-12-30 10:11";
+	d.hasReplay = true;
+	web::ScorePart part;
+	part.frames = 10;
+	part.players.push_back(levels::inputRuns(std::string("\0\0\2\2\3\7\4\5\6\1", 10)));
+	d.parts.push_back(part);
+	d.attractReplay = "x";
+	d.attractLevel = 12;
+	d.hasMap = true;
+	std::string html = web::renderPage(site, web::scorePage(site, side, d, 20));
+	CHECK(html.find("<title>API++ :: level run 777</title>") != std::string::npos &&
+		html.find(">Level run 777: SI-A-02-02</th>") != std::string::npos);
+	CHECK(html.find("<td class=\"label\">level</td><td><a href=\"/level/12\">SI-A-02-02 a &lt;level&gt;</a>") != std::string::npos &&
+		html.find("<td class=\"label\">player</td><td><a href=\"/player/5\">p&lt;1&gt;</a>") != std::string::npos);
+	CHECK(html.find("<td class=\"label\">rank</td><td>3rd <span class=\"dim\">(tied: the same score as the 2nd)</span>") !=
+		std::string::npos);
+	CHECK(html.find("<td class=\"label\">score</td><td>91.900 <span class=\"dim\">by ngine 0.6.0, model 2026-x86</span>") !=
+		std::string::npos && html.find("<td class=\"label\">server's score</td><td>91.900</td>") != std::string::npos);
+	CHECK(html.find("<a class=\"button\" href=\"/score/level/777/replay\" download>download</a>") != std::string::npos &&
+		html.find("<a class=\"button\" href=\"/score/level/777/attract\" download=\"12\">download</a>") != std::string::npos);
+	// The analysis: a row per run of inputs, the keys ticked or crossed.
+	CHECK(html.find("<table class=\"box results paged analysis\" id=\"analysis\">") != std::string::npos &&
+		html.find("Replay analysis: 8 runs of inputs over 10 frames</th>") != std::string::npos &&
+		html.find("data-page=\"20\"><th class=\"n\" data-sort=\"num\">start</th><th class=\"n\" data-sort=\"num\">end</th>"
+			"<th class=\"n\" data-sort=\"num\">length</th><th>input</th><th class=\"key\" data-sort=\"num\">L</th>"
+			"<th class=\"key\" data-sort=\"num\">J</th><th class=\"key\" data-sort=\"num\">R</th></tr>") != std::string::npos);
+	const std::string tick = "<td class=\"key on\" data-v=\"1\">&#x2713;</td>", cross = "<td class=\"key\" data-v=\"0\">&#x2717;</td>";
+	CHECK(html.find("<tr><td class=\"n\" data-v=\"5\">5</td><td class=\"n\" data-v=\"5\">5</td><td class=\"n\" data-v=\"1\">1</td>"
+		"<td class=\"input\">RJ</td>" + cross + tick + tick + "</tr>") != std::string::npos);
+	CHECK(html.find("<td class=\"input\">-</td>" + cross + cross + cross) != std::string::npos &&
+		html.find("<td class=\"input\">LRJ</td>" + tick + tick + tick) != std::string::npos);
+	// No attract without the map; none for an episode.
+	d.hasMap = false;
+	html = web::renderPage(site, web::scorePage(site, side, d, 20));
+	CHECK(html.find("/attract") == std::string::npos && html.find("/replay\" download") != std::string::npos);
+	// Not ranked: why.
+	d.run.ranked = false;
+	d.run.obsolete = true;
+	html = web::renderPage(site, web::scorePage(site, side, d, 20));
+	CHECK(html.find("<td class=\"label\">rank</td><td><span class=\"dim\">none: obsolete: the player has a better run on this board") !=
+		std::string::npos);
+
+	// An episode's co-op run: the level and player columns.
+	web::ScoreDetail e;
+	e.board = scores::Board::Episode;
+	e.mode = 1;
+	e.run.id = 88;
+	e.run.boardId = 3;
+	e.run.code = "C-A-00";
+	e.run.ranked = true;
+	e.hasReplay = true;
+	for (unsigned i = 0; i < 5; i++) {
+		web::ScorePart p;
+		p.levelId = 100 + i;
+		p.code = "C-A-00-0" + std::to_string(i);
+		p.frames = 3;
+		p.players.push_back(levels::inputRuns("\2\2\2"));
+		p.players.push_back(levels::inputRuns(std::string("\0\1\1", 3)));
+		e.parts.push_back(p);
+	}
+	html = web::renderPage(site, web::scorePage(site, side, e, 20));
+	CHECK(html.find(">Episode run 88: C-A-00</th>") != std::string::npos && html.find("Coop") != std::string::npos &&
+		html.find("/attract") == std::string::npos && html.find("/score/episode/88/replay") != std::string::npos);
+	CHECK(html.find("Replay analysis: 15 runs of inputs over 15 frames (5 levels; frames count from 1 in each)") != std::string::npos &&
+		html.find("<th data-sort=\"num\">level</th><th class=\"n\" data-sort=\"num\">player</th><th class=\"n\" data-sort=\"num\">"
+			"start</th>") !=
+			std::string::npos);
+	CHECK(html.find("<tr><td class=\"nowrap\" data-v=\"4\"><a href=\"/level/104\">C-A-00-04</a></td><td class=\"n\" data-v=\"2\">2</td>"
+		"<td class=\"n\" data-v=\"2\">2</td><td class=\"n\" data-v=\"3\">3</td><td class=\"n\" data-v=\"2\">2</td>"
+		"<td class=\"input\">J</td>") != std::string::npos);
+
+	// An unfolded run: its parent linked, no replay of its own.
+	web::ScoreDetail u = d;
+	u.run.id = scores::unfoldedId(2, 680959, 7);
+	u.run.parentType = 2;
+	u.run.parentId = 680959;
+	u.run.ogScore.reset();
+	u.attractReplay.clear();
+	html = web::renderPage(site, web::scorePage(site, side, u, 20));
+	CHECK(html.find(">Level run 680959*: SI-A-02-02</th>") != std::string::npos &&
+		html.find("<a href=\"/score/story/680959\">story run 680959</a>") != std::string::npos &&
+		html.find("with the attempts before the one that won") != std::string::npos &&
+		html.find("in its parent's (above)") != std::string::npos && html.find("/replay\" download") == std::string::npos &&
+		html.find("none (an unfolded run)") != std::string::npos);
+
+	// No replay yet; one that does not read.
+	web::ScoreDetail n = d;
+	n.hasReplay = false;
+	n.parts.clear();
+	html = web::renderPage(site, web::scorePage(site, side, n, 20));
+	CHECK(html.find("No replay archived yet.") != std::string::npos && html.find("not archived yet") != std::string::npos &&
+		html.find("id=\"analysis\"") == std::string::npos);
+	n.hasReplay = true;
+	n.replayError = "the replay does not inflate";
+	html = web::renderPage(site, web::scorePage(site, side, n, 20));
+	CHECK(html.find("The replay does not read: the replay does not inflate.") != std::string::npos);
 }
 
 // The scores function: its parameters, and its pages and blocks rendered.
@@ -1642,6 +1919,8 @@ int main(int argc, char** argv)
 	testBoardPage();
 	testPlayerPage();
 	testScoresPage();
+	testReplay();
+	testScorePage();
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures == 0 ? 0 : 1;
 }

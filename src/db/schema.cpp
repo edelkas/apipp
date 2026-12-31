@@ -139,11 +139,12 @@ std::string scoresTable(const char* name, const char* board, const char* boardTa
 	}
 	// The board in rank order; a player's runs on a board.
 	// The board in rank order; a player's runs on a board; a player's best
-	// runs with their ranks, read off the index (the player's page); the
-	// runs of a range of ranks, on any board (the scores function).
+	// runs by board with their ranks, read off the index (the player's
+	// page, by mode: a range of boards); the runs of a range of ranks, on
+	// any board (the scores function).
 	sql += std::string(" INDEX board_rank (") + board + ", `rank`)," +
 		" INDEX player_board (player_id, " + board + ")," +
-		" INDEX player_best (player_id, obsolete, `rank`)," +
+		" INDEX player_best_by_board (player_id, obsolete, " + board + ", `rank`)," +
 		" INDEX rank_board (`rank`, " + board + ")," +
 		" FOREIGN KEY (player_id) REFERENCES players (id)," +
 		" FOREIGN KEY (" + board + ") REFERENCES " + boardTable + " (id))";
@@ -240,6 +241,19 @@ std::vector<std::vector<std::string>> upgradeSteps()
 			"+index episode_scores rank_board (`rank`, episode_id)",
 			"+index story_scores rank_board (`rank`, story_id)",
 			"+index userlevel_scores rank_board (`rank`, userlevel_id)",
+		},
+		{
+			// 7 -> 8: a player's best runs by board (the player's page by
+			// mode), in place of player_best (a new name: a rerun of the
+			// step does not drop what it made).
+			"+index level_scores player_best_by_board (player_id, obsolete, level_id, `rank`)",
+			"+index episode_scores player_best_by_board (player_id, obsolete, episode_id, `rank`)",
+			"+index story_scores player_best_by_board (player_id, obsolete, story_id, `rank`)",
+			"+index userlevel_scores player_best_by_board (player_id, obsolete, userlevel_id, `rank`)",
+			"-index level_scores player_best",
+			"-index episode_scores player_best",
+			"-index story_scores player_best",
+			"-index userlevel_scores player_best",
 		},
 	};
 }

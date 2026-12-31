@@ -204,6 +204,11 @@ table.form input[type=number] {
 }
 
 /* Search results: the columns' headers sort (site.js). */
+table.analysis td.input { font-weight: bold; }
+table.analysis td.key { text-align: center; opacity: 0.4; }
+table.analysis tr.columns th.n { text-align: right; }
+table.analysis tr.columns th.key { text-align: center; }
+table.analysis td.key.on { opacity: 1; }
 table.results tr.columns th {
 	color: var(--solid-link);
 	font-weight: normal;
@@ -228,6 +233,7 @@ table.board tr.columns th {
 
 /* A board's summary: labels, then the values. */
 table.stats th.n { text-align: right; }
+table.stats th.group { text-align: center; }
 /* A board's previous and next, at its summary's title row's right. */
 th span.nav { float: right; font-weight: normal; margin-left: 1em; }
 th span.nav a { margin-left: 0.5em; }

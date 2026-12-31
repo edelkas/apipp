@@ -22,7 +22,8 @@ Conventions:
 - `scores` columns are denormalized: the count of non-obsolete scores of
   players not blacklisted, kept up to date ([scores.md](scores.md)).
 
-Schema version 7. Version 6 lacked `rank_board` on the scores tables (the
+Schema version 8. Version 7 had `player_best` (`player_id`, `obsolete`,
+`rank`) where `player_best_by_board` is; version 6 lacked `rank_board` on the scores tables (the
 scores function's rank ranges); version 5 lacked the indexes of the player's page
 (`player_best` on the scores tables, `player_favs` on `userlevels`, which
 replaced the foreign key's own `player_id`); version 4 had no `failed_replays`; version 3 had no
@@ -196,10 +197,10 @@ One row per run ever seen on a board, kept when the player improves
 | `parent_id` | INT UNSIGNED NULL | `level_scores` only: that run's replay id |
 
 Indexes: `board_rank` (board, `rank`) for a board in order, `player_board`
-(`player_id`, board) for a player's runs on a board, `player_best`
-(`player_id`, `obsolete`, `rank`) for a player's best runs and their ranks
-without reading the rows (the player's page: [web.md](web.md#a-players-page);
-an obsolete run has no rank), `rank_board` (`rank`, board) for the runs of
+(`player_id`, board) for a player's runs on a board, `player_best_by_board`
+(`player_id`, `obsolete`, board, `rank`) for a player's best runs and their
+ranks without reading the rows, on a range of boards: a mode's (the
+player's page: [web.md](web.md#a-players-page); an obsolete run has no rank), `rank_board` (`rank`, board) for the runs of
 a range of ranks on every board (the scores function:
 [web.md](web.md#the-scores-function); only best runs of players not
 blacklisted have one). Only `score`, `frame_count`, `gold_count`, `engine`,

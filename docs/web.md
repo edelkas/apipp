@@ -41,6 +41,9 @@ chain, and the key). There is no HTTP-to-HTTPS redirect.
 | `/level/N`, `/episode/N`, `/story/N`, `/userlevel/N` | the board's page ([below](#the-boards-pages)); `?from=R`: the leaderboard at rank R |
 | `/level/N/scores?from=R&count=C` (and the others') | a block of the leaderboard, for site.js |
 | `/level/N/map`, `/userlevel/N/map` | the map, as the editor's file |
+| `/score/level/N` (and `episode`, `story`, `userlevel`) | a run's page ([below](#a-runs-page)); N the replay id (an unfolded run's made id) |
+| `/score/level/N/replay` (and the others') | the replay, as stored |
+| `/score/level/N/attract`, `/score/userlevel/N/attract` | the attract file |
 | `/player/N` | the player's page ([below](#a-players-page)) |
 | `/player/N/scores` | 303 to `/scores?player=N` |
 | `/config?palette=NAME&back=PATH` | the visitor's palette ([below](#the-visitors-palette)), then back to the page |
@@ -169,7 +172,7 @@ known by the server's score, not blacklisted), one per row:
 | rank | from 0th; a tie's tooltip names the rank it shares |
 | replay | the replay id. An unfolded level run (a level's part of an episode or story run) shows its parent's id with `*`, its tooltip saying so |
 | player | a link to their page |
-| score | ngine's, in seconds as N++ shows them (`91.900`); its tooltip: the ngine version and model, and the server's score (`og_score`); `*` when the two differ. A run with no replay shows the server's score (tooltip: not simulated) |
+| score | ngine's, in seconds as N++ shows them (`91.900`), a link to the run's page; its tooltip: the ngine version and model, and the server's score (`og_score`); `*` when the two differ. A run with no replay shows the server's score (tooltip: not simulated) |
 | frames, gold | ngine's |
 | date | when API++ archived it (the time, UTC, on hover) |
 
@@ -263,7 +266,7 @@ planner gets them:
   conditions are left out, which leaves the new index `rank_board`
   (`rank`, board) covering: the latest 0ths are an index range sorted by
   id;
-- a player: `player_board` or `player_best`;
+- a player: `player_board` or `player_best_by_board`;
 - obsolete runs out: `NOT obsolete`; blacklisted players out:
   `player_id NOT IN (SELECT player_id FROM blacklist)`.
 
@@ -299,6 +302,68 @@ When the list's end is reached page by page, the total is known exactly.
 End to end (`curl`, the test database, warm): a page 5-14 ms, a block
 4-51 ms, a count 3-33 ms.
 
+## A run's page
+
+`/score/level/N` (and `episode`, `story`, `userlevel`): the run with
+replay id N (levels and userlevels share replay ids, hence the type in the
+path; an unfolded run by its made id). The score in leaderboards and in
+the scores function links here. Two boxes in the middle:
+
+| Box | |
+|---|---|
+| the run | ID, the board (a link: code and name), mode, *part of* (an unfolded run: its parent run, a link), player (a link), rank (or why none: obsolete, blacklisted, not simulated, the simulation failed), score (ngine's, with its version and model), the server's score, frames, gold, archived, the downloads |
+| Replay analysis | the replay's inputs as runs of equal keys ([below](#the-replay-analysis)) |
+
+The downloads:
+
+- **replay** (`/score/T/N/replay`, `T-N.replay`): the replay as the server
+  sent it and the database keeps it, zlib-compressed. ngine reads it
+  (`--replay`), and nclone. An unfolded run has none of its own: the page
+  links its parent's.
+- **attract** (`/score/level/N/attract`, levels and userlevels): an attract
+  file, which the game's main menu plays in the background. It is u32 the
+  level block's size, u32 the replay's, the level block (the map, as
+  `map_data` inflated), the level replay (src/game/AttractMode.h in the
+  reconstruction). Its name is the game's: the level's id `& 0x7fff`
+  (writeAttractModeFiles). Put it in the profile's `attract` folder. The
+  replay's type byte is set to 0 (a level's, as the game writes its own;
+  `Replay::deserialize` ignores it anyway). An unfolded run from an
+  episode has one too: its level's part of the episode replay is a level
+  replay. One from a story has none (its part holds the attempts before
+  the one that won). Offered only when the map is in the database.
+
+### The replay analysis
+
+A row each time the inputs change: start and end frame (from 1, the end
+inclusive), length in frames, the input as the community writes it (`L`,
+`R`, `J` held, in that order: `RJ` right and jump, `-` nothing; left and
+right together is `LR`), then a column per key, L, J and R, a tick when
+held and a cross (dimmed) when not. An input byte's bits are 1 jump,
+2 right, 4 left (Ninja::think; with both held, left wins there); higher
+bits are ignored.
+
+An episode's replay holds 5 level replays and a story's 25: a *level*
+column names each (a link), its frames from 1 again. Coop has two
+players: a *player* column (1, 2). The table pages and sorts in the
+browser, as the search's results do (a click on a header; `[web]
+search_page` rows a page): by length, the longest holds first.
+
+The replay's layout, inflated (ngine's README, the reconstruction's
+Replay.cpp and TempReplayData.h): a level's is a serialized `Replay`
+(u8 type, u32 its size, u32 version 1, u32 frames, u32, u32 mode, u32,
+u8 a bit per player recorded, a u32 id per player, then a byte per frame
+per player); an episode's is u32 `0xffc0038e`, five u32 sizes, the five
+level replays; a story's u32 `0xff3800ce`, u32 the level replays' bytes,
+25 u32 sizes, the 25. A replay that does not read says why in place of
+the table.
+
+Measured on the test database: 1,600 stored replays (the newest 400 of
+each type) read with this layout by an independent reader. The frames
+equal ngine's `frame_count` on all but 5, which are runs ngine did not see
+win (`score` NULL: it counts up to the death). Pages, warm: a level's
+3 ms (33 kB), a coop episode's 9-10 ms (326 kB; 19 kB gzipped), a story's
+21-22 ms (858 kB, 2,546 rows; 46 kB gzipped).
+
 ## A player's page
 
 Three boxes in the middle:
@@ -306,7 +371,7 @@ Three boxes in the middle:
 | Box | |
 |---|---|
 | Player | ID, name ("not seen yet" for an id only the scores name), *blacklisted since* when they are, userlevels (a link: the search of their maps, `/search?in=userlevels&author=N`), vanilla scores (a link: the scores function's list of theirs, `/scores?player=N`, with `&blacklisted=1` for a blacklisted player), userlevel scores |
-| Highscoring | the official campaign's runs: 0th, top 5, 10, 20, 50, 100, 500, 1000, points, average rank; in columns all, levels, episodes, stories |
+| Highscoring | the official campaign's runs: 0th, top 5, 10, 20, 50, 100, 500, 1000, points, average rank; in columns by mode: solo (levels, episodes, all), coop (levels, episodes, all), hardcore (stories) |
 | Mapping | maps, first and last (name, a link, and the date), most favved (and its favs; the first published of those with the most), favs, average favs |
 
 The score counts are the player's runs not obsolete (their best on each
@@ -320,11 +385,17 @@ published them in.
 Each figure is one aggregate over an index, so its cost follows what the
 player has (best runs, maps), not the size of the tables:
 
-- a scores table: `COUNT`, the eight tops as `SUM(rank < N)`, points as
-  `SUM(IF(rank < 20, 20 - rank, 0))` (`rank` is unsigned: `20 - rank`
-  alone overflows) and `SUM(rank)`, over `player_id = N AND obsolete = 0`
-  of `player_best` (`player_id`, `obsolete`, `rank`): a covering range,
-  no row read. One query per table, four in all.
+- a scores table in a mode: `COUNT`, the eight tops as `SUM(rank < N)`,
+  points as `SUM(IF(rank < 20, 20 - rank, 0))` (`rank` is unsigned:
+  `20 - rank` alone overflows) and `SUM(rank)`, over `player_id = N AND
+  obsolete = 0 AND board BETWEEN first AND last` of `player_best_by_board`
+  (`player_id`, `obsolete`, board, `rank`): a covering range, no row read.
+  A mode's boards are a run of ids (solo levels 0-3649, coop 4200-7949;
+  solo episodes 0-599, coop 840-1589), read from the boards with `MIN` and
+  `MAX` and checked to hold no other mode's (else `board IN (SELECT ...)`,
+  which nothing in the game's boards needs). Five queries (solo and coop
+  levels and episodes, stories) and the campaign's sum in C++. Userlevel
+  runs: a `COUNT` over the same index.
 - the maps: `COUNT`, `SUM(fav_count)`, `MIN(id)`, `MAX(id)`,
   `MAX(fav_count)` over `player_favs` (`player_id`, `fav_count`), then
   `MIN(id)` at that fav count (the index's end), then the three maps by
@@ -339,7 +410,15 @@ database, 2 million runs). Measured (MySQL 9.7, Windows, three runs):
 | the test database's most runs (3,938) | level scores | 90-130 ms | 28-33 ms |
 | the test database's most maps (3,635) | maps | 76 ms (+56 for the most favved, a sort) | 17 ms (+5) |
 
-Whole pages (end to end, warm): 8-26 ms. The cost: one more index to keep
+Schema 8 (0.14.0) swaps `player_best` for `player_best_by_board`, with the
+board's id before the rank, for the modes' ranges (`apipp upgrade`: 3 s on
+the test database). Measured as above: the synthetic player's solo levels
+26-70 ms and coop 18-46 ms, against 50-60 ms for the old single query;
+grouping by mode with `CASE` over `player_best` instead read the rows:
+150-300 ms. Whole pages since: 12-15 ms the synthetic player's, 12 ms the
+test database's most runs.
+
+Whole pages (end to end, warm, 0.11.0): 8-26 ms. The cost: one more index to keep
 as ranks change; re-ranking all 200,000 runs of the synthetic board took
 10-11.6 s with it against 8.6-8.7 s without, and a usual refresh moves far
 fewer ranks.
@@ -409,6 +488,27 @@ allowing only the site's own files (no inline scripts or styles), `Referrer-Poli
 `no-cache`; fonts a week, the icon a day. `[web] threads` (8) requests at
 once; idle connections close after 5 s. DEBUG logs every request (method,
 path, status, size, the visitor's address).
+
+## Checked (0.14.0, 2026-12-31)
+
+On the test database (`--serve`, 127.0.0.1) against an independent reader
+in Python, a run of each kind (a level's, a coop episode's, a story's, a
+userlevel's, unfolded from an episode and from a story, one with no
+replay):
+
+- the analysis's rows equal the reader's count of input runs (77, 866,
+  2,546, 26, 237, 126, 0);
+- the replay downloads are the stored bytes;
+- the attract files: named the level's id `& 0x7fff`, laid out as above,
+  and ngine (`--attract`) plays each to the database's frames and score
+  (1,354 frames 115.450, 523 frames 81.300, 4,317 frames 46.067); none for
+  the story's part, a 404 there.
+
+Headless Chrome: the story's 2,546 rows paged 20 at a time, sorted by
+length (longest 152 frames first, the table's maximum); the coop
+episode's level and player columns; the leaderboard's and the scores
+function's scores linking to their runs' pages; the player's table by
+mode.
 
 ## Checked (0.13.0, 2026-12-31)
 

@@ -1,10 +1,11 @@
 #pragma once
 
 // A player's page (docs/web.md): who they are, how they stand on the
-// official campaign's leaderboards, the userlevels they published. Every
-// figure is read off an index (schema 6: player_best on the scores tables,
-// player_favs on userlevels), so the cost follows the player's best runs
-// and maps, not the tables' size.
+// official campaign's leaderboards (solo, co-op, hardcore), the userlevels
+// they published. Every figure is read off an index (schema 8:
+// player_best_by_board on the scores tables, a mode being a range of
+// boards; player_favs on userlevels), so the cost follows the player's best
+// runs and maps, not the tables' size.
 
 #include <cstdint>
 #include <optional>
@@ -41,7 +42,9 @@ struct PlayerSummary {
 	uint32_t id = 0;
 	std::optional<std::string> name;
 	std::string blacklistedSince;     // "" not blacklisted
-	HighscoreStats levels, episodes, stories, campaign; // campaign: the three summed
+	HighscoreStats levels[2], episodes[2]; // by mode: solo, co-op
+	HighscoreStats stories;           // hardcore (solo's only)
+	HighscoreStats campaign;          // all of them summed
 	uint64_t userlevelScores = 0;     // runs on userlevels not obsolete
 	uint64_t maps = 0;
 	uint64_t favs = 0;                // their favs summed

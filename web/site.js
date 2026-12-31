@@ -146,10 +146,10 @@
 		};
 	}
 
-	// The search results: sorted by a click on a column's header, paged.
-	function setUpResults() {
-		var table = document.getElementById('results');
-		if (!table || !table.tBodies.length) {
+	// A table paged here (the search results, a replay's analysis): sorted
+	// by a click on a column's header, paged.
+	function setUpResults(table) {
+		if (!table.tBodies.length) {
 			return;
 		}
 		var body = table.tBodies[0];
@@ -566,7 +566,7 @@
 	}
 
 	setUpForm();
-	setUpResults();
+	each(document.querySelectorAll('table.paged'), setUpResults);
 	setUpBoard();
 	setUpScoresForm();
 	setUpScores();

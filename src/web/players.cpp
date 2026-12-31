@@ -8,17 +8,34 @@ namespace {
 
 uint64_t number(const std::optional<std::string>& v) { return v ? std::stoull(*v) : 0; }
 
-// One table's figures in one pass over the player's best runs: the range
-// (player_id, obsolete = 0) of player_best, which holds the rank too, so
-// no row is read (obsolete runs have no rank).
-HighscoreStats readStats(db::Connection& c, const char* table, const std::string& player)
+// A mode's boards as a condition on the scores' board column: its ids
+// from the first to the last, when no other mode's board is between (the
+// fixture's: solo, co-op and race are runs of ids); else a subquery.
+std::string modeBoards(db::Connection& c, const char* boards, const char* column, int mode)
+{
+	const std::string m = std::to_string(mode);
+	const std::vector<db::Row> r = c.query(std::string("SELECT MIN(id), MAX(id) FROM ") + boards + " WHERE mode = " + m);
+	if (r.empty() || !r[0][0]) {
+		return "FALSE";
+	}
+	const std::string range = std::string("s.") + column + " BETWEEN " + *r[0][0] + " AND " + *r[0][1];
+	const std::string others = c.scalar(std::string("SELECT COUNT(*) FROM ") + boards + " WHERE id BETWEEN " + *r[0][0] +
+		" AND " + *r[0][1] + " AND mode <> " + m);
+	return others == "0" ? range : std::string("s.") + column + " IN (SELECT id FROM " + boards + " WHERE mode = " + m + ")";
+}
+
+// One table's figures in one pass over the player's best runs on some
+// boards: the range (player_id, obsolete = 0, board) of
+// player_best_by_board, which holds the rank too, so no row is read
+// (obsolete runs have no rank).
+HighscoreStats readStats(db::Connection& c, const char* table, const std::string& player, const std::string& boards)
 {
 	std::string sql = "SELECT COUNT(*), COUNT(`rank`)";
 	for (unsigned top : kTops) {
 		sql += ", COALESCE(SUM(`rank` < " + std::to_string(top) + "), 0)";
 	}
 	sql += std::string(", COALESCE(SUM(IF(`rank` < 20, 20 - `rank`, 0)), 0), COALESCE(SUM(`rank`), 0) FROM ") + table +
-		" WHERE player_id = " + player + " AND obsolete = 0";
+		" s WHERE s.player_id = " + player + " AND s.obsolete = 0 AND " + boards;
 	const std::vector<db::Row> rows = c.query(sql);
 	HighscoreStats s;
 	if (rows.empty()) {
@@ -61,12 +78,16 @@ bool readPlayerSummary(db::Connection& c, uint32_t id, PlayerSummary& out)
 	}
 	out.name = player[0][0];
 	out.blacklistedSince = player[0][1].value_or("");
-	out.levels = readStats(c, "level_scores", n);
-	out.episodes = readStats(c, "episode_scores", n);
-	out.stories = readStats(c, "story_scores", n);
-	out.campaign = out.levels;
-	out.campaign += out.episodes;
-	out.campaign += out.stories;
+	for (int mode = 0; mode < 2; mode++) {
+		out.levels[mode] = readStats(c, "level_scores", n, modeBoards(c, "levels", "level_id", mode));
+		out.episodes[mode] = readStats(c, "episode_scores", n, modeBoards(c, "episodes", "episode_id", mode));
+	}
+	out.stories = readStats(c, "story_scores", n, "TRUE");
+	out.campaign = out.stories;
+	for (int mode = 0; mode < 2; mode++) {
+		out.campaign += out.levels[mode];
+		out.campaign += out.episodes[mode];
+	}
 	out.userlevelScores = number(c.query("SELECT COUNT(*) FROM userlevel_scores WHERE player_id = " + n +
 		" AND obsolete = 0")[0][0]);
 	// The maps: counted, their favs summed, the first and last (by id, the

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(apipp VERSION 0.13.0 LANGUAGES CXX)
+project(apipp VERSION 0.14.0 LANGUAGES CXX)
 
 # API++: a third-party API server for N++. One executable, `apipp`.
 #
@@ -219,6 +219,7 @@ add_library(apipp_core STATIC
     src/levels/fixture_build.cpp
     src/levels/level_list.cpp
     src/levels/map.cpp
+    src/levels/replay.cpp
     src/pipeline/pipeline.cpp
     src/pipeline/fresh.cpp
     src/pipeline/scheduler.cpp
@@ -235,6 +236,7 @@ add_library(apipp_core STATIC
     src/web/data.cpp
     src/web/palettes.cpp
     src/web/players.cpp
+    src/web/score.cpp
     src/web/scorelist.cpp
     src/web/pool.cpp
     src/web/search.cpp

@@ -13,6 +13,7 @@
 #include "app/config.h"
 #include "web/boards.h"
 #include "web/players.h"
+#include "web/score.h"
 #include "web/scorelist.h"
 #include "web/search.h"
 
@@ -128,6 +129,14 @@ Page scoresPage(const Site& site, const SideData& data, const ScoreQuery& query,
 	const ScoreBlock* block, uint64_t start, int pageSize);
 // A block of it for site.js: <table data-from data-more><tbody>.
 std::string scoresBlock(const ScoreBlock& block, scores::Board board);
+// A run's page: its fields and downloads, then its replay's analysis
+// (paged and sorted in the browser).
+Page scorePage(const Site& site, const SideData& data, const ScoreDetail& score, int pageSize);
+// A run's page's path: "/score/level/5960000".
+std::string scorePath(scores::Board board, uint64_t id);
+// The attract file's name: the level's id & 0x7fff, as the game names
+// them (writeAttractModeFiles: "attract/<id & 0x7fff>").
+std::string attractFileName(uint32_t levelId);
 // A score in 60ths as N++ shows times: "91.900".
 std::string scoreText(int sixtieths);
 // "/level/", "/episode/", "/story/", "/userlevel/".

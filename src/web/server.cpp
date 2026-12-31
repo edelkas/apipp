@@ -11,9 +11,11 @@
 
 #include "app/log.h"
 #include "levels/map.h"
+#include "levels/replay.h"
 #include "web/boards.h"
 #include "web/palettes.h"
 #include "web/players.h"
+#include "web/score.h"
 #include "web/scorelist.h"
 #include "web/search.h"
 
@@ -515,6 +517,104 @@ void WebServer::routes()
 			return;
 		}
 		page(res, site, playerPage(site, side(), player));
+	});
+	// A run's page (/score/level/N: the board's type, then the run's id; an
+	// unfolded run's made id too), its replay and its attract file.
+	auto runOf = [](const httplib::Request& req, scores::Board& board, uint64_t& id) {
+		if (!scores::parseBoard(req.matches[1].str(), board)) {
+			return false;
+		}
+		id = std::stoull(req.matches[2].str());
+		return true;
+	};
+	const std::string runPath = "/score/(level|episode|story|userlevel)/(\\d{1,15})";
+	s.Get(runPath, [this, page, runOf](const httplib::Request& req, httplib::Response& res) {
+		const std::shared_ptr<const Look> look = this->look();
+		const Site site = siteFor(req, *look);
+		scores::Board board = scores::Board::Level;
+		uint64_t id = 0;
+		runOf(req, board, id);
+		if (pool_ == nullptr) {
+			page(res, site, messagePage(site, side(), 503, "run", "", "The database is not available."));
+			return;
+		}
+		ScoreDetail detail;
+		bool found = false;
+		try {
+			found = pool_->run([&](db::Connection& c) { return readScoreDetail(c, board, id, detail); });
+		} catch (const db::Error& e) {
+			APIPP_LOG_WARNING("web: %s run %llu: %s", req.matches[1].str().c_str(), static_cast<unsigned long long>(id), e.what());
+			page(res, site, messagePage(site, side(), 503, "run", "", "The database failed (logged). Try again later."));
+			return;
+		}
+		if (!found) {
+			page(res, site, messagePage(site, side(), 404, "not found", "", "There is no " + req.matches[1].str() + " run " +
+				req.matches[2].str() + "."));
+			return;
+		}
+		page(res, site, scorePage(site, side(), detail, look->web.searchPage));
+	});
+	auto download = [](httplib::Response& res, const std::string& name, const std::string& bytes) {
+		res.set_header("Content-Disposition", "attachment; filename=\"" + name + "\"");
+		res.set_header("Cache-Control", "no-cache");
+		res.set_content(bytes, "application/octet-stream");
+	};
+	// The replay as stored: zlib, as the server sends it.
+	s.Get(runPath + "/replay", [this, page, runOf, download](const httplib::Request& req, httplib::Response& res) {
+		const Site site = siteFor(req, *look());
+		scores::Board board = scores::Board::Level;
+		uint64_t id = 0;
+		runOf(req, board, id);
+		std::string zlib;
+		bool found = false;
+		if (pool_ != nullptr) {
+			try {
+				found = id <= 0xffffffffULL && pool_->run([&](db::Connection& c) { return readReplay(c, board, id, zlib); });
+			} catch (const db::Error& e) {
+				APIPP_LOG_WARNING("web: %s replay %llu: %s", req.matches[1].str().c_str(), static_cast<unsigned long long>(id),
+					e.what());
+				page(res, site, messagePage(site, side(), 503, "replay", "", "The database failed (logged). Try again later."));
+				return;
+			}
+		}
+		if (!found) {
+			page(res, site, messagePage(site, side(), pool_ == nullptr ? 503 : 404, "replay", "", pool_ == nullptr
+				? "The database is not available." : "There is no replay of " + req.matches[1].str() + " run " +
+					req.matches[2].str() + "."));
+			return;
+		}
+		download(res, req.matches[1].str() + "-" + req.matches[2].str() + ".replay", zlib);
+	});
+	// The attract file: the level's map and the run's level replay.
+	s.Get(runPath + "/attract", [this, page, runOf, download](const httplib::Request& req, httplib::Response& res) {
+		const Site site = siteFor(req, *look());
+		scores::Board board = scores::Board::Level;
+		uint64_t id = 0;
+		runOf(req, board, id);
+		ScoreDetail detail;
+		std::string zlib, block, error;
+		bool found = false;
+		if (pool_ != nullptr && (board == scores::Board::Level || board == scores::Board::Userlevel)) {
+			try {
+				found = pool_->run([&](db::Connection& c) {
+					return readScoreDetail(c, board, id, detail) && !detail.attractReplay.empty() &&
+						readMap(c, detail.attractLevel, zlib);
+				});
+			} catch (const db::Error& e) {
+				APIPP_LOG_WARNING("web: %s attract %llu: %s", req.matches[1].str().c_str(), static_cast<unsigned long long>(id),
+					e.what());
+				page(res, site, messagePage(site, side(), 503, "attract", "", "The database failed (logged). Try again later."));
+				return;
+			}
+		}
+		if (!found || !levels::inflateMap(zlib, block, error)) {
+			page(res, site, messagePage(site, side(), pool_ == nullptr ? 503 : 404, "attract", "", pool_ == nullptr
+				? "The database is not available." : found ? "The map does not read: " + error + "."
+				: "There is no attract file of " + req.matches[1].str() + " run " + req.matches[2].str() +
+					" (a level's or userlevel's run, with its replay and its map)."));
+			return;
+		}
+		download(res, attractFileName(detail.attractLevel), levels::attractFile(block, detail.attractReplay));
 	});
 	// A player's scores: the scores function's, by them.
 	s.Get("/player/(\\d{1,10})/scores", [](const httplib::Request& req, httplib::Response& res) {

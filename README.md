@@ -37,8 +37,10 @@ official server's data. Work in progress. So far:
   levels, userlevels and players with filters, sorted and paged in the
   browser; the boards' pages (a summary with the entities, the map for
   the editor and links to the previous and next board, then the
-  leaderboard, paged in blocks of ranks); the players' pages (who,
-  highscoring on the campaign, mapping); the scores function (the
+  leaderboard, paged in blocks of ranks); the runs' pages (the fields,
+  the replay and an attract file for the main menu to download, the
+  replay's analysis: its inputs as runs of keys); the players' pages (who,
+  highscoring on the campaign by mode, mapping); the scores function (the
   campaign's runs newest first, by type, mode, tab, ranks and player,
   paged by replay id); a palette per visitor; a frame of tiles around it
   all. The other functions (rankings, levels, userlevels, players) come
