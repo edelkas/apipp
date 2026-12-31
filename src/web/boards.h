@@ -61,6 +61,12 @@ struct BoardRun {
 	std::optional<unsigned> frames, gold;
 	std::optional<std::string> engine; // "ngine 0.6.0 2026-x86"
 	std::string time;                 // archived, "2026-12-30 14:05" (UTC)
+	// The scores function's (scorelist.h): the board, and why a run has no rank.
+	uint32_t boardId = 0;
+	std::string code;
+	bool ranked = true;
+	bool obsolete = false;            // the player has a better run on the board
+	bool blacklisted = false;         // the player is blacklisted
 };
 
 // The board's summary; false when there is no such board.

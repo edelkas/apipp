@@ -33,13 +33,16 @@ chain, and the key). There is no HTTP-to-HTTPS redirect.
 | Address | |
 |---|---|
 | `/` | the home page: a welcome in the middle |
-| `/scores`, `/rankings`, `/levels`, `/userlevels`, `/players` | the bar's functions: not there yet (a message) |
+| `/scores` | the scores function ([below](#the-scores-function)) |
+| `/scores/block?...&from=N&count=C&before=ID` (or `after=ID`) | a block of its list, for site.js |
+| `/scores/count?...` | its total: up to 10,001 (`10,000+`), -1 when counting took over 3 s |
+| `/rankings`, `/levels`, `/userlevels`, `/players` | the bar's other functions: not there yet (a message) |
 | `/search` | the search ([below](#search)) |
 | `/level/N`, `/episode/N`, `/story/N`, `/userlevel/N` | the board's page ([below](#the-boards-pages)); `?from=R`: the leaderboard at rank R |
 | `/level/N/scores?from=R&count=C` (and the others') | a block of the leaderboard, for site.js |
 | `/level/N/map`, `/userlevel/N/map` | the map, as the editor's file |
 | `/player/N` | the player's page ([below](#a-players-page)) |
-| `/player/N/scores` | the player's scores: not there yet (a message) |
+| `/player/N/scores` | 303 to `/scores?player=N` |
 | `/config?palette=NAME&back=PATH` | the visitor's palette ([below](#the-visitors-palette)), then back to the page |
 | `/style.css`, `/theme.css?p=N`, `/site.js`, `/fonts/...`, `/favicon.ico` | the files the pages use |
 | anything else | 404, in the layout |
@@ -199,13 +202,107 @@ page 6-10 ms (45 kB, 4.5 kB gzipped), a block 3-4 ms (37 kB, 1.8 kB
 gzipped). Without the script, the page shows the block whole, with links
 to the blocks around it.
 
+## The scores function
+
+The bar's *scores*: a form, then the runs it asks for, newest first.
+
+| Filter | `?` | |
+|---|---|---|
+| type | `type=level` (the default), `episode`, `story` | |
+| mode | `mode=solo`, `coop` | race has no scores |
+| tab | `tab=0` to `6` (the game's numbers) | the list follows the type and mode: episodes have no secret tabs (?, !, ?! / !?), stories are solo's intro, N++, legacy and ultimate; a combination with no boards is refused ("There are no stories in co-op.") |
+| ranks | `rank_min=A`, `rank_max=B` (from 0th; either end open) | ranked runs only |
+| player | `player=N` | |
+| obsolete runs | on unless `obsolete=0` | a player's runs they have since bettered |
+| blacklisted players | off unless `blacklisted=1` | |
+
+(The form's boxes follow hidden fields of the same names, so that an
+unticked box still says so; the last value counts. site.js sends only what
+differs from the defaults.)
+
+The list: the leaderboards' columns (rank, replay, player, score with its
+tooltip and `*`, frames, gold, date) and the board's code after the
+replay, a link to its page. An obsolete run is faded, a blacklisted
+player's struck through, and either's rank is `-` (its tooltip says why);
+so is a best run's with no rank (not simulated, or its simulation failed).
+The order is the replay id's, the server's: newest first. Level runs
+unfolded from episode or story runs are not listed: their ids are made
+(10^12 and up, not in that order), and their parent runs are in the
+episodes' and stories' lists (the levels' leaderboards show them).
+
+### Its queries
+
+A list can hold every run (1.7 million level runs in the test database;
+the archive will hold more), so it is paged like a leaderboard, in blocks
+of 100, but with the **replay id as the cursor** (the seek method): the
+block after one is `id < its last id ORDER BY id DESC LIMIT 101` (one
+more than the block says whether others follow), the block before one
+`id > its first id ORDER BY id ASC LIMIT 101`, reversed. Its cost does
+not grow with depth, and runs that come in meanwhile do not shift the
+blocks already read. Positions (`1-20 of ...`) are counted from the top as
+the pages go. Near the top a block can also be read by `OFFSET` (at most
+10,000), so that a page can be jumped to; farther down, a page is reached
+from its neighbours (a jump there lands on the nearest one reachable).
+The address keeps the page and its cursor (`?from=10200&before=3093000`),
+so a reload or a link comes back to the same runs.
+
+Each block is two steps in one statement: the ids from the scores table
+alone, under the filters, then those 100 runs' columns joined to the
+boards, players and blacklist by primary key. The filters, as the
+planner gets them:
+
+- mode and tab: each (mode, tab) of the boards' table is a run of ids
+  with no other boards between (checked at each query: its count spans its
+  range), so `board BETWEEN a AND b` (OR'd for a tab of both modes), no
+  join;
+- ranks: `rank` alone. A ranked run is a player's best and the player is
+  not blacklisted (the ranking's own rule), so with a rank range those two
+  conditions are left out, which leaves the new index `rank_board`
+  (`rank`, board) covering: the latest 0ths are an index range sorted by
+  id;
+- a player: `player_board` or `player_best`;
+- obsolete runs out: `NOT obsolete`; blacklisted players out:
+  `player_id NOT IN (SELECT player_id FROM blacklist)`.
+
+Measured on the test database (1.7 million level runs, MySQL 9.7), the
+ids of a 101-run block (three runs):
+
+| Filter | First block | After `OFFSET 9900` |
+|---|---|---|
+| none (the default) | 8-30 ms | 55-85 ms |
+| a cursor 850,000 runs down | 27-35 ms | |
+| co-op (2% of runs) | 28-40 ms | 0.5-0.7 s |
+| a secret tab (1.6%) | 32-52 ms | 0.8 s |
+| 0ths (0.2%) | 170 ms without `rank_board`, 16 ms with | 12-16 ms |
+| ranks 0-19 | 15-20 ms | 0.45 s |
+| a player (3,938 runs) | 16-24 ms | 17-24 ms |
+
+Two things mattered more than any index: the unfolded runs (52,000 ids
+at the top of the order, none co-op nor secret) made every sparse filter
+walk past them (co-op: 100 ms, now 30), and with the blacklist condition
+a rank range could not use its index covering (0ths: 100 ms, now 16).
+Forcing the (board, rank) index for a tab was far worse (it reads every
+run's row, then sorts: 1 to 45 s), as was a covering (board, obsolete,
+player) index (a sort of every id in the range: 0.2 to 5 s). The cost of
+`rank_board`: re-ranking a whole 200,000-run board takes 15-18% longer
+(11.3-11.6 s against 9.8 s).
+
+The total is asked for apart (`/scores/count`), so it never holds a page
+up: `COUNT(*)` over the same ids stopped at 10,001 (`10,000+`) and limited
+to 3 s (`MAX_EXECUTION_TIME`; over it: "more"). A full count of the
+default list is 4 s; capped, 40-110 ms, up to 0.35 s for a sparse filter.
+When the list's end is reached page by page, the total is known exactly.
+
+End to end (`curl`, the test database, warm): a page 5-14 ms, a block
+4-51 ms, a count 3-33 ms.
+
 ## A player's page
 
 Three boxes in the middle:
 
 | Box | |
 |---|---|
-| Player | ID, name ("not seen yet" for an id only the scores name), *blacklisted since* when they are, userlevels (a link: the search of their maps, `/search?in=userlevels&author=N`), vanilla scores (a link: `/player/N/scores`, not there yet), userlevel scores |
+| Player | ID, name ("not seen yet" for an id only the scores name), *blacklisted since* when they are, userlevels (a link: the search of their maps, `/search?in=userlevels&author=N`), vanilla scores (a link: the scores function's list of theirs, `/scores?player=N`, with `&blacklisted=1` for a blacklisted player), userlevel scores |
 | Highscoring | the official campaign's runs: 0th, top 5, 10, 20, 50, 100, 500, 1000, points, average rank; in columns all, levels, episodes, stories |
 | Mapping | maps, first and last (name, a link, and the date), most favved (and its favs; the first published of those with the most), favs, average favs |
 
@@ -307,6 +404,31 @@ allowing only the site's own files (no inline scripts or styles), `Referrer-Poli
 `no-cache`; fonts a week, the icon a day. `[web] threads` (8) requests at
 once; idle connections close after 5 s. DEBUG logs every request (method,
 path, status, size, the visitor's address).
+
+## Checked (0.12.0, 2026-12-31)
+
+- The scores function on the test database (`apipp_tests --serve`), 16
+  filter sets (each type; modes, tabs, rank ranges, players, obsolete and
+  blacklisted in or out), against SQL written apart (the boards joined
+  for mode and tab, `parent_type IS NULL` for unfolded runs, the
+  blacklist by LEFT JOIN): the first page's ids, the next block's by
+  cursor against `OFFSET 100`, the block before that one by `after` equal
+  to the first, and the counts. All equal. Refused: stories in co-op,
+  episodes in a secret tab, race, a range ending before it starts, a
+  block far down with no cursor.
+- In headless Chrome on the scratch database (synthetic players; one
+  blacklisted for the test, its board re-ranked): a list of 246,890 runs
+  shown as "10,000+", jumped to page 100, then next past the cap by
+  cursor, a far jump moved to the nearest reachable page, a reload deep
+  down (`?from=10200&before=...`) back to the same runs, first; obsolete
+  runs faded (opacity 0.5), a blacklisted player's struck through with a
+  dash and its tooltip, left out by default; the form's tab list
+  following the type (stories: SI, S, SL, SU; none in co-op) and only
+  non-defaults sent.
+- Unit tests: the parameters (defaults, the last value winning, refusals),
+  the query string, the rows (rank, code link, the three dashes), the
+  pager's links by cursor, the form, the blocks; the routes without a
+  database; the player's scores' redirect.
 
 ## Checked (0.11.0, 2026-12-31)
 

@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstdio>
 #include <exception>
+#include <optional>
 
 #include <httplib.h>
 #include <zlib.h>
@@ -13,6 +14,7 @@
 #include "web/boards.h"
 #include "web/palettes.h"
 #include "web/players.h"
+#include "web/scorelist.h"
 #include "web/search.h"
 
 // web/style.css, built in (cmake/embed.cmake).
@@ -100,6 +102,26 @@ uint64_t numberParam(const httplib::Request& req, const char* name, uint64_t oth
 		return otherwise;
 	}
 	return std::min<uint64_t>(std::stoull(v), most);
+}
+
+// The request's parameters, each name's values in their order.
+std::multimap<std::string, std::string> paramsOf(const httplib::Request& req)
+{
+	std::multimap<std::string, std::string> out;
+	for (const auto& [k, v] : req.params) {
+		out.emplace(k, v);
+	}
+	return out;
+}
+
+// A cursor parameter: a replay id (digits, below 2^63).
+std::optional<uint64_t> cursorParam(const httplib::Request& req, const char* name)
+{
+	const std::string v = req.get_param_value(name);
+	if (v.empty() || v.size() > 18 || v.find_first_not_of("0123456789") != std::string::npos) {
+		return std::nullopt;
+	}
+	return std::stoull(v);
 }
 
 // The id in a board's address (\\d{1,10}); false past the 32 bits ids have.
@@ -303,6 +325,9 @@ void WebServer::routes()
 	});
 	for (const Function& f : functions()) {
 		const std::string path = f.path;
+		if (path == "/scores") {
+			continue; // (below)
+		}
 		s.Get(path, [this, page, path](const httplib::Request& req, httplib::Response& res) {
 			const Site site = siteFor(req, *look());
 			page(res, site, messagePage(site, side(), 200, path.substr(1), path,
@@ -489,11 +514,109 @@ void WebServer::routes()
 		}
 		page(res, site, playerPage(site, side(), player));
 	});
-	// A player's scores: not there yet.
-	s.Get("/player/(\\d{1,10})/scores", [this, page](const httplib::Request& req, httplib::Response& res) {
-		const Site site = siteFor(req, *look());
-		page(res, site, messagePage(site, side(), 200, "player " + req.matches[1].str() + "'s scores", "",
-			"Not available yet: the player's scores come in a later version."));
+	// A player's scores: the scores function's, by them.
+	s.Get("/player/(\\d{1,10})/scores", [](const httplib::Request& req, httplib::Response& res) {
+		res.set_redirect("/scores?player=" + req.matches[1].str(), 303);
+	});
+	// The scores function: the form, and the block of runs from position
+	// `from` (?from=N, floored to a block; its cursor ?before=ID, the
+	// block's runs older than it, or ?after=ID, newer; neither: by OFFSET,
+	// near the top only). site.js pages it from there.
+	s.Get("/scores", [this, page](const httplib::Request& req, httplib::Response& res) {
+		const std::shared_ptr<const Look> look = this->look();
+		const Site site = siteFor(req, *look);
+		const int pageSize = look->web.searchPage;
+		ScoreQuery query;
+		std::string error;
+		if (!parseScoreQuery(paramsOf(req), query, error)) {
+			page(res, site, scoresPage(site, side(), query, error, nullptr, 0, pageSize));
+			return;
+		}
+		if (pool_ == nullptr) {
+			Page p = scoresPage(site, side(), query, "The database is not available.", nullptr, 0, pageSize);
+			p.status = 503;
+			page(res, site, p);
+			return;
+		}
+		const uint64_t start = numberParam(req, "from", 0, 0xffffffffULL);
+		ScoreCursor at;
+		at.from = start / kScoreBlock * kScoreBlock;
+		at.before = cursorParam(req, "before");
+		at.after = at.before ? std::nullopt : cursorParam(req, "after");
+		ScoreBlock block;
+		try {
+			pool_->run([&](db::Connection& c) {
+				if (readScoreBlock(c, query, at, kScoreBlock, block, error) && block.runs.empty() && at.from > 0) {
+					readScoreBlock(c, query, ScoreCursor(), kScoreBlock, block, error); // (past the end: the top)
+				}
+				return true;
+			});
+		} catch (const db::Error& e) {
+			APIPP_LOG_WARNING("web: scores: %s", e.what());
+			Page p = scoresPage(site, side(), query, "The database failed (logged). Try again later.", nullptr, 0, pageSize);
+			p.status = 503;
+			page(res, site, p);
+			return;
+		}
+		if (!error.empty()) {
+			page(res, site, scoresPage(site, side(), query, error, nullptr, 0, pageSize));
+			return;
+		}
+		const uint64_t shown = start >= block.from && start < block.from + block.runs.size() ? start : block.from;
+		page(res, site, scoresPage(site, side(), query, "", &block, shown, pageSize));
+	});
+	// A block of it, for site.js: the query, ?from=N&count=C and a cursor.
+	s.Get("/scores/block", [this](const httplib::Request& req, httplib::Response& res) {
+		auto text = [&res](int status, const std::string& t) {
+			res.status = status;
+			res.set_content(t + "\n", "text/plain; charset=utf-8");
+		};
+		ScoreQuery query;
+		std::string error;
+		if (!parseScoreQuery(paramsOf(req), query, error)) {
+			text(400, error);
+			return;
+		}
+		if (pool_ == nullptr) {
+			text(503, "the database is not available");
+			return;
+		}
+		ScoreCursor at;
+		at.from = numberParam(req, "from", 0, 0xffffffffULL);
+		at.before = cursorParam(req, "before");
+		at.after = at.before ? std::nullopt : cursorParam(req, "after");
+		const unsigned count = static_cast<unsigned>(std::max<uint64_t>(1, numberParam(req, "count", kScoreBlock, kScoreBlock)));
+		ScoreBlock block;
+		bool read = false;
+		try {
+			read = pool_->run([&](db::Connection& c) { return readScoreBlock(c, query, at, count, block, error); });
+		} catch (const db::Error& e) {
+			APIPP_LOG_WARNING("web: scores block: %s", e.what());
+			text(503, "the database failed (logged)");
+			return;
+		}
+		if (!read) {
+			text(400, error);
+			return;
+		}
+		res.set_header("Cache-Control", "no-cache");
+		res.set_content(scoresBlock(block, query.board), kHtml);
+	});
+	// Its total, for site.js: up to the cap and one more ("10,000+"); -1
+	// when counting took too long.
+	s.Get("/scores/count", [this](const httplib::Request& req, httplib::Response& res) {
+		ScoreQuery query;
+		std::string error;
+		int64_t n = -1;
+		if (pool_ != nullptr && parseScoreQuery(paramsOf(req), query, error)) {
+			try {
+				n = pool_->run([&](db::Connection& c) { return countScores(c, query); });
+			} catch (const db::Error& e) {
+				APIPP_LOG_WARNING("web: scores count: %s", e.what());
+			}
+		}
+		res.set_header("Cache-Control", "no-cache");
+		res.set_content(std::to_string(n) + "\n", "text/plain; charset=utf-8");
 	});
 	s.Get("/site.js", [this](const httplib::Request&, httplib::Response& res) {
 		res.set_header("Cache-Control", kForever);

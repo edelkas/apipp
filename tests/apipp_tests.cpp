@@ -852,11 +852,11 @@ void testWeb()
 	CHECK(away && away->status == 303 && away->get_header_value("Location") == "/");
 	auto nope = client.Get("/config?palette=nope");
 	CHECK(nope && nope->status == 400 && nope->get_header_value("Set-Cookie").empty());
-	auto withCookie = client.Get("/player/3/scores", httplib::Headers{{"Cookie", "x=1; palette=Classic"}});
-	CHECK(withCookie && withCookie->status == 200 && withCookie->body.find("player 3") != std::string::npos &&
+	auto withCookie = client.Get("/rankings", httplib::Headers{{"Cookie", "x=1; palette=Classic"}});
+	CHECK(withCookie && withCookie->status == 200 && withCookie->body.find("rankings") != std::string::npos &&
 		withCookie->body.find("/theme.css?p=" + std::to_string(classic) + "&amp;v=") != std::string::npos &&
 		withCookie->body.find("<option value=\"classic\" selected>") != std::string::npos &&
-		withCookie->body.find("name=\"back\" value=\"/player/3/scores\"") != std::string::npos);
+		withCookie->body.find("name=\"back\" value=\"/rankings\"") != std::string::npos);
 	// The palettes by name (case aside), the default first.
 	if (withCookie) {
 		std::vector<std::string> names;
@@ -900,9 +900,12 @@ void testWeb()
 		style->get_header_value("Content-Type").find("text/css") == 0);
 	auto themeRes = client.Get("/theme.css");
 	CHECK(themeRes && themeRes->status == 200 && themeRes->body.find("--text: #000000;") != std::string::npos);
+	auto rankings = client.Get("/rankings");
+	CHECK(rankings && rankings->status == 200 && rankings->body.find("Not available yet") != std::string::npos &&
+		rankings->body.find("<a href=\"/rankings\" class=\"current\">") != std::string::npos);
 	auto scores = client.Get("/scores");
-	CHECK(scores && scores->status == 200 && scores->body.find("Not available yet") != std::string::npos &&
-		scores->body.find("class=\"current\"") != std::string::npos);
+	CHECK(scores && scores->status == 503 && scores->body.find("<a href=\"/scores\" class=\"current\">") != std::string::npos &&
+		scores->body.find("<form id=\"scores\"") != std::string::npos);
 	auto missing = client.Get("/nothing/here");
 	CHECK(missing && missing->status == 404 && missing->body.find("There is no page") != std::string::npos);
 	auto font = client.Get("/fonts/Sys.otf"); // no game_dir: none served
@@ -937,6 +940,17 @@ void testWeb()
 	CHECK(player && player->status == 404);
 	auto noDb = client.Get("/player/3");
 	CHECK(noDb && noDb->status == 503);
+	auto theirs = client.Get("/player/3/scores");
+	CHECK(theirs && theirs->status == 303 && theirs->get_header_value("Location") == "/scores?player=3");
+	auto list = client.Get("/scores?type=episode&player=3");
+	CHECK(list && list->status == 503 && list->body.find("The database is not available.") != std::string::npos &&
+		list->body.find("<option value=\"episode\" selected>") != std::string::npos);
+	auto badList = client.Get("/scores?mode=race");
+	CHECK(badList && badList->status == 400 && badList->body.find("race has no scores") != std::string::npos);
+	auto listBlock = client.Get("/scores/block?from=100&before=5");
+	CHECK(listBlock && listBlock->status == 503);
+	auto listCount = client.Get("/scores/count");
+	CHECK(listCount && listCount->status == 200 && listCount->body == "-1\n");
 	server.stop();
 }
 
@@ -1116,7 +1130,7 @@ void testPlayerPage()
 	const std::string html = web::renderPage(site, web::playerPage(site, side, p));
 	CHECK(html.find("<title>API++ :: a &lt;name&gt;</title>") != std::string::npos && html.find("Player a &lt;name&gt;") != std::string::npos);
 	CHECK(html.find("<a href=\"/search?in=userlevels&amp;author=42\">3</a>") != std::string::npos &&
-		html.find("<a href=\"/player/42/scores\">20</a>") != std::string::npos && html.find("1,234") != std::string::npos);
+		html.find("<a href=\"/scores?player=42\">20</a>") != std::string::npos && html.find("1,234") != std::string::npos);
 	// The highscores: all, levels, episodes, stories.
 	CHECK(html.find("<td class=\"label\">0th</td><td class=\"n\">2</td><td class=\"n\">1</td><td class=\"n\">1</td>"
 		"<td class=\"n\">0</td>") != std::string::npos);
@@ -1136,6 +1150,109 @@ void testPlayerPage()
 	CHECK(nh.find("not seen yet") != std::string::npos && nh.find("since 2024-01-01") != std::string::npos &&
 		nh.find("<td class=\"label\">first</td><td><span class=\"dim\">none</span>") != std::string::npos &&
 		nh.find("<td class=\"label\">average favs</td><td><span class=\"dim\">none</span>") != std::string::npos);
+}
+
+// The scores function: its parameters, and its pages and blocks rendered.
+void testScoresPage()
+{
+	auto parse = [](std::multimap<std::string, std::string> params, web::ScoreQuery& q, std::string& error) {
+		return web::parseScoreQuery(params, q, error);
+	};
+	web::ScoreQuery q;
+	std::string error;
+	CHECK(parse({}, q, error) && q.board == scores::Board::Level && q.mode < 0 && q.tab < 0 && !q.ranked() &&
+		q.player < 0 && q.obsolete && !q.blacklisted && web::scoreQueryString(q).empty());
+	CHECK(parse({{"type", "episode"}, {"mode", "coop"}, {"tab", "6"}, {"rank_min", "0"}, {"rank_max", "19"},
+		{"player", "42"}, {"obsolete", "0"}, {"blacklisted", "0"}, {"blacklisted", "1"}}, q, error));
+	CHECK(q.board == scores::Board::Episode && q.mode == 1 && q.tab == 6 && q.rankMin == 0 && q.rankMax == 19 &&
+		q.player == 42 && !q.obsolete && q.blacklisted && q.ranked());
+	CHECK(web::scoreQueryString(q) == "type=episode&mode=coop&tab=6&rank_min=0&rank_max=19&player=42&obsolete=0&blacklisted=1");
+	// The form's hidden field, then its ticked box: the last value wins.
+	CHECK(parse({{"obsolete", "0"}, {"obsolete", "1"}}, q, error) && q.obsolete);
+	CHECK(parse({{"obsolete", "0"}}, q, error) && !q.obsolete);
+	CHECK(!parse({{"mode", "race"}}, q, error) && error.find("race has no scores") != std::string::npos);
+	CHECK(!parse({{"type", "userlevel"}}, q, error));
+	CHECK(!parse({{"mode", "coop"}, {"tab", "3"}}, q, error) && error == "No such tab in coop.");
+	CHECK(!parse({{"rank_min", "5"}, {"rank_max", "4"}}, q, error) && error == "The ranks' range ends before it starts.");
+	CHECK(!parse({{"rank_min", "-1"}}, q, error) && !parse({{"player", "4294967296"}}, q, error) &&
+		parse({{"player", "4294967295"}}, q, error));
+
+	web::Site site;
+	web::SideData side;
+	web::ScoreQuery lq;
+	lq.player = 7;
+	web::ScoreBlock block;
+	block.from = 100;
+	block.more = true;
+	web::BoardRun a;
+	a.id = 900;
+	a.boardId = 12;
+	a.code = "SI-A-02-02";
+	a.playerId = 7;
+	a.player = "p<7>";
+	a.score = 5514;
+	a.ogScore = 5514;
+	a.rank = 3;
+	a.tiedRank = 3;
+	a.engine = "ngine 0.6.0 2026-x86";
+	a.time = "2026-12-30 10:00";
+	web::BoardRun o = a; // obsolete
+	o.id = 800;
+	o.ranked = false;
+	o.obsolete = true;
+	web::BoardRun bl = a; // a blacklisted player's
+	bl.id = 700;
+	bl.ranked = false;
+	bl.blacklisted = true;
+	web::BoardRun un = a; // the best, without a replay
+	un.id = 600;
+	un.ranked = false;
+	un.score.reset();
+	un.engine.reset();
+	block.runs = {a, o, bl, un};
+	const std::string html = web::renderPage(site, web::scoresPage(site, side, lq, "", &block, 120, 20));
+	CHECK(html.find("<tr data-id=\"900\"><td class=\"n\">3rd</td><td class=\"n\">900</td><td class=\"nowrap\">"
+		"<a href=\"/level/12\">SI-A-02-02</a></td><td><a href=\"/player/7\">p&lt;7&gt;</a></td>") != std::string::npos);
+	CHECK(html.find("<tr data-id=\"800\" class=\"obsolete\"><td class=\"n\" title=\"obsolete: the player has a better "
+		"run on this board\">-</td>") != std::string::npos);
+	CHECK(html.find("<tr data-id=\"700\" class=\"blacklisted\"><td class=\"n\" title=\"blacklisted: the player is off "
+		"the leaderboards\">-</td>") != std::string::npos);
+	CHECK(html.find("<tr data-id=\"600\"><td class=\"n\" title=\"not ranked: not simulated (no replay)\">-</td>") !=
+		std::string::npos);
+	CHECK(html.find("data-query=\"player=7\" data-from=\"100\" data-start=\"120\" data-more=\"1\"") != std::string::npos &&
+		html.find("<th>level</th>") != std::string::npos && html.find("Level runs, newest first") != std::string::npos);
+	// The links without the script: the cursors are the replay ids.
+	CHECK(html.find("<a href=\"/scores?player=7\">first</a> <a href=\"/scores?player=7&amp;from=0&amp;after=900\">prev</a> "
+		"<span>101-104</span> <a href=\"/scores?player=7&amp;from=200&amp;before=600\">next</a>") != std::string::npos);
+	// The form: the query's values, the hidden fields before the boxes.
+	CHECK(html.find("<input form=\"scores\" type=\"number\" name=\"player\" min=\"0\" max=\"4294967295\" "
+		"placeholder=\"player id\" value=\"7\">") != std::string::npos);
+	CHECK(html.find("<input form=\"scores\" type=\"hidden\" name=\"obsolete\" value=\"0\"><input form=\"scores\" "
+		"type=\"checkbox\" name=\"obsolete\" value=\"1\" id=\"scores-obsolete\" checked>") != std::string::npos &&
+		html.find("id=\"scores-blacklisted\">") != std::string::npos);
+	// The tabs: stories in solo's four, none in co-op; episodes not the secret ones.
+	CHECK(html.find("&quot;story&quot;:{&quot;any&quot;:[[&quot;0&quot;") != std::string::npos &&
+		html.find("&quot;coop&quot;:[]}") != std::string::npos);
+	web::ScoreQuery eq;
+	eq.board = scores::Board::Episode;
+	eq.mode = 0;
+	const std::string eh = web::renderPage(site, web::scoresPage(site, side, eq, "", &block, 100, 20));
+	CHECK(html.find("&quot;story&quot;:{&quot;any&quot;:[[&quot;0&quot;,&quot;SI&quot;],[&quot;1&quot;,&quot;S&quot;],"
+		"[&quot;2&quot;,&quot;SL&quot;],[&quot;4&quot;,&quot;SU&quot;]]") != std::string::npos &&
+		html.find("&quot;episode&quot;:{&quot;any&quot;:[[&quot;0&quot;,&quot;SI / CI&quot;]") != std::string::npos &&
+		html.find("CI / RI") == std::string::npos);
+	CHECK(eh.find("<option value=\"4\">SU</option>") != std::string::npos && eh.find(">?</option>") == std::string::npos &&
+		eh.find("<a href=\"/episode/12\">") != std::string::npos);
+	web::ScoreBlock top;
+	top.runs = {a};
+	const std::string th = web::renderPage(site, web::scoresPage(site, side, web::ScoreQuery(), "", &top, 0, 20));
+	CHECK(th.find("<a class=\"off\">first</a> <a class=\"off\">prev</a> <span>1-1</span> <a class=\"off\">next</a>") !=
+		std::string::npos && th.find("data-query=\"\"") != std::string::npos);
+	const std::string bh = web::scoresBlock(block, scores::Board::Story);
+	CHECK(bh.find("<table data-from=\"100\" data-more=\"1\"><tbody>") == 0 &&
+		bh.find("<a href=\"/story/12\">") != std::string::npos);
+	const std::string err = web::renderPage(site, web::scoresPage(site, side, lq, "bad <one>", nullptr, 0, 20));
+	CHECK(err.find("bad &lt;one&gt;") != std::string::npos && err.find("scores-list") == std::string::npos);
 }
 
 // The search: its parameters, patterns, and pages (no database).
@@ -1465,6 +1582,7 @@ int main(int argc, char** argv)
 	testMap();
 	testBoardPage();
 	testPlayerPage();
+	testScoresPage();
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures == 0 ? 0 : 1;
 }

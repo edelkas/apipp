@@ -22,7 +22,8 @@ Conventions:
 - `scores` columns are denormalized: the count of non-obsolete scores of
   players not blacklisted, kept up to date ([scores.md](scores.md)).
 
-Schema version 6. Version 5 lacked the indexes of the player's page
+Schema version 7. Version 6 lacked `rank_board` on the scores tables (the
+scores function's rank ranges); version 5 lacked the indexes of the player's page
 (`player_best` on the scores tables, `player_favs` on `userlevels`, which
 replaced the foreign key's own `player_id`); version 4 had no `failed_replays`; version 3 had no
 `orphan_replays`; version 2 had `aliases.replaced_at` NOT NULL; version 1
@@ -198,7 +199,10 @@ Indexes: `board_rank` (board, `rank`) for a board in order, `player_board`
 (`player_id`, board) for a player's runs on a board, `player_best`
 (`player_id`, `obsolete`, `rank`) for a player's best runs and their ranks
 without reading the rows (the player's page: [web.md](web.md#a-players-page);
-an obsolete run has no rank). Only `score`, `frame_count`, `gold_count`, `engine`,
+an obsolete run has no rank), `rank_board` (`rank`, board) for the runs of
+a range of ranks on every board (the scores function:
+[web.md](web.md#the-scores-function); only best runs of players not
+blacklisted have one). Only `score`, `frame_count`, `gold_count`, `engine`,
 `rank`, `tied_rank` and `obsolete` change after a run is added, and
 `og_score` once: a run first seen through `get_replay` has none until a
 board lists it.

@@ -14,7 +14,8 @@ namespace db {
 // 1: the campaign, userlevels, players (0.2.0). 2: scores and replays (0.3.0).
 // 3: aliases.replaced_at may be NULL (0.4.0). 4: orphan_replays (0.5.0).
 // 5: failed_replays (0.5.1). 6: the indexes of the player's page (0.11.0).
-const int kSchemaVersion = 6;
+// 7: the index of the scores function's rank ranges (0.12.0).
+const int kSchemaVersion = 7;
 
 // Metadata keys.
 extern const char* const kKeySchemaVersion;   // the schema's version

@@ -139,10 +139,12 @@ std::string scoresTable(const char* name, const char* board, const char* boardTa
 	}
 	// The board in rank order; a player's runs on a board.
 	// The board in rank order; a player's runs on a board; a player's best
-	// runs with their ranks, read off the index (the player's page).
+	// runs with their ranks, read off the index (the player's page); the
+	// runs of a range of ranks, on any board (the scores function).
 	sql += std::string(" INDEX board_rank (") + board + ", `rank`)," +
 		" INDEX player_board (player_id, " + board + ")," +
 		" INDEX player_best (player_id, obsolete, `rank`)," +
+		" INDEX rank_board (`rank`, " + board + ")," +
 		" FOREIGN KEY (player_id) REFERENCES players (id)," +
 		" FOREIGN KEY (" + board + ") REFERENCES " + boardTable + " (id))";
 	return sql;
@@ -231,6 +233,13 @@ std::vector<std::vector<std::string>> upgradeSteps()
 			"+index userlevel_scores player_best (player_id, obsolete, `rank`)",
 			"+index userlevels player_favs (player_id, fav_count)",
 			"-index userlevels player_id", // (the foreign key's own: player_favs serves it now)
+		},
+		{
+			// 6 -> 7: the index of the scores function's rank ranges.
+			"+index level_scores rank_board (`rank`, level_id)",
+			"+index episode_scores rank_board (`rank`, episode_id)",
+			"+index story_scores rank_board (`rank`, story_id)",
+			"+index userlevel_scores rank_board (`rank`, userlevel_id)",
 		},
 	};
 }

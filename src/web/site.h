@@ -13,6 +13,7 @@
 #include "app/config.h"
 #include "web/boards.h"
 #include "web/players.h"
+#include "web/scorelist.h"
 #include "web/search.h"
 
 namespace web {
@@ -119,6 +120,12 @@ Page boardPage(const Site& site, const SideData& data, const BoardSummary& summa
 std::string boardBlock(const std::vector<BoardRun>& runs, scores::Board board, uint64_t ranked, uint64_t from);
 // A player's page: who, their highscores on the campaign, their maps.
 Page playerPage(const Site& site, const SideData& data, const PlayerSummary& player);
+// The scores function: its form, then the block of runs (none: the form
+// alone, or the error), the page from run `start`.
+Page scoresPage(const Site& site, const SideData& data, const ScoreQuery& query, const std::string& error,
+	const ScoreBlock* block, uint64_t start, int pageSize);
+// A block of it for site.js: <table data-from data-more><tbody>.
+std::string scoresBlock(const ScoreBlock& block, scores::Board board);
 // A score in 60ths as N++ shows times: "91.900".
 std::string scoreText(int sixtieths);
 // "/level/", "/episode/", "/story/", "/userlevel/".
