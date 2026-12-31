@@ -105,6 +105,38 @@ std::vector<Row> Connection::query(const std::string& sql)
 	return rows;
 }
 
+void Connection::each(const std::string& sql, const std::function<void(const char* const* values)>& row)
+{
+	if (mysql_ == nullptr) {
+		throw Error("not connected to MySQL");
+	}
+	if (mysql_real_query(mysql_, sql.data(), static_cast<unsigned long>(sql.size())) != 0) {
+		fail("MySQL query failed");
+	}
+	MYSQL_RES* result = mysql_use_result(mysql_);
+	if (result == nullptr) {
+		if (mysql_field_count(mysql_) != 0) {
+			fail("MySQL result failed");
+		}
+		return;
+	}
+	try {
+		while (MYSQL_ROW r = mysql_fetch_row(result)) {
+			row(r);
+		}
+	} catch (...) {
+		mysql_free_result(result); // (reads what is left of the result)
+		throw;
+	}
+	// A fetch that stopped on an error (its message kept before the free).
+	const unsigned int code = mysql_errno(mysql_);
+	const std::string message = code != 0 ? mysql_error(mysql_) : "";
+	mysql_free_result(result);
+	if (code != 0) {
+		throw Error("MySQL result failed: " + message, code);
+	}
+}
+
 std::string Connection::scalar(const std::string& sql)
 {
 	const std::vector<Row> rows = query(sql);

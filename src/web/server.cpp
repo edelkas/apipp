@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <ctime>
+#include <map>
 #include <cstdio>
 #include <exception>
 #include <optional>
@@ -178,6 +180,22 @@ WebServer::WebServer(const app::Config& config, const SideSource& source, Pool* 
 
 WebServer::~WebServer() { stop(); }
 
+std::shared_ptr<const Ranking> WebServer::ranking(const RankingQuery& q, double keep)
+{
+	const std::string key = rankingQueryString(q);
+	const int64_t now = static_cast<int64_t>(std::time(nullptr));
+	if (std::shared_ptr<const Ranking> kept = rankings_.find(key, keep, now)) {
+		return kept;
+	}
+	// (Two pages asking at once may both compute it: the later one is kept.)
+	auto r = std::make_shared<const Ranking>(pool_->run([&](db::Connection& c) { return computeRanking(c, q); }));
+	APIPP_LOG_INFO("web: ranking %s: %zu players in %.2f s", key.c_str(), r->players.size(), r->seconds);
+	if (keep > 0) {
+		rankings_.keep(key, r);
+	}
+	return r;
+}
+
 SideData WebServer::side() const { return source_.side(); }
 
 void WebServer::loadFiles()
@@ -329,7 +347,7 @@ void WebServer::routes()
 	});
 	for (const Function& f : functions()) {
 		const std::string path = f.path;
-		if (path == "/scores") {
+		if (path == "/scores" || path == "/rankings") {
 			continue; // (below)
 		}
 		s.Get(path, [this, page, path](const httplib::Request& req, httplib::Response& res) {
@@ -615,6 +633,92 @@ void WebServer::routes()
 			return;
 		}
 		download(res, attractFileName(detail.attractLevel), levels::attractFile(block, detail.attractReplay));
+	});
+	// The rankings: the form, and the ranking from place `from` (?from=N,
+	// floored to a block); site.js pages it from there.
+	auto names = [](db::Connection& c, const Ranking& r, uint64_t from, uint64_t count) {
+		std::map<uint32_t, std::string> out;
+		std::string ids;
+		for (uint64_t i = from; i < r.players.size() && i < from + count; i++) {
+			ids += (ids.empty() ? "" : ",") + std::to_string(r.players[static_cast<size_t>(i)].player);
+		}
+		if (!ids.empty()) {
+			for (const db::Row& row : c.query("SELECT id, name FROM players WHERE id IN (" + ids + ") AND name IS NOT NULL")) {
+				out[static_cast<uint32_t>(std::stoul(*row[0]))] = *row[1];
+			}
+		}
+		return out;
+	};
+	s.Get("/rankings", [this, page, names](const httplib::Request& req, httplib::Response& res) {
+		const std::shared_ptr<const Look> look = this->look();
+		const Site site = siteFor(req, *look);
+		const int pageSize = look->web.searchPage;
+		const std::map<uint32_t, std::string> none;
+		RankingQuery query;
+		std::string error;
+		if (!parseRankingQuery(paramsOf(req), query, error)) {
+			page(res, site, rankingsPage(site, side(), query, error, nullptr, none, 0, 0, pageSize));
+			return;
+		}
+		if (pool_ == nullptr) {
+			Page p = rankingsPage(site, side(), query, "The database is not available.", nullptr, none, 0, 0, pageSize);
+			p.status = 503;
+			page(res, site, p);
+			return;
+		}
+		const uint64_t start = numberParam(req, "from", 0, 0xffffffffULL);
+		std::shared_ptr<const Ranking> r;
+		std::map<uint32_t, std::string> shown;
+		uint64_t from = start / kRankingBlock * kRankingBlock;
+		try {
+			r = ranking(query, look->web.rankingsRefresh);
+			const uint64_t n = r->players.size();
+			if (n > 0 && from >= n) {
+				from = (n - 1) / kRankingBlock * kRankingBlock; // (past the end: the last block)
+			}
+			shown = pool_->run([&](db::Connection& c) { return names(c, *r, from, kRankingBlock); });
+		} catch (const db::Error& e) {
+			APIPP_LOG_WARNING("web: rankings: %s", e.what());
+			Page p = rankingsPage(site, side(), query, "The database failed (logged). Try again later.", nullptr, none, 0, 0,
+				pageSize);
+			p.status = 503;
+			page(res, site, p);
+			return;
+		}
+		const uint64_t n = r->players.size();
+		page(res, site, rankingsPage(site, side(), query, "", r.get(), shown, from,
+			std::min(start, std::max<uint64_t>(n, 1) - 1), pageSize));
+	});
+	// A block of it, for site.js: the query, ?from=N&count=C.
+	s.Get("/rankings/block", [this, names](const httplib::Request& req, httplib::Response& res) {
+		auto text = [&res](int status, const std::string& t) {
+			res.status = status;
+			res.set_content(t + "\n", "text/plain; charset=utf-8");
+		};
+		RankingQuery query;
+		std::string error;
+		if (!parseRankingQuery(paramsOf(req), query, error)) {
+			text(400, error);
+			return;
+		}
+		if (pool_ == nullptr) {
+			text(503, "the database is not available");
+			return;
+		}
+		const uint64_t from = numberParam(req, "from", 0, 0xffffffffULL);
+		const unsigned count = static_cast<unsigned>(std::max<uint64_t>(1, numberParam(req, "count", kRankingBlock, kRankingBlock)));
+		std::shared_ptr<const Ranking> r;
+		std::map<uint32_t, std::string> shown;
+		try {
+			r = ranking(query, look()->web.rankingsRefresh);
+			shown = pool_->run([&](db::Connection& c) { return names(c, *r, from, count); });
+		} catch (const db::Error& e) {
+			APIPP_LOG_WARNING("web: rankings block: %s", e.what());
+			text(503, "the database failed (logged)");
+			return;
+		}
+		res.set_header("Cache-Control", "no-cache");
+		res.set_content(rankingsBlock(*r, shown, from, count), kHtml);
 	});
 	// A player's scores: the scores function's, by them.
 	s.Get("/player/(\\d{1,10})/scores", [](const httplib::Request& req, httplib::Response& res) {

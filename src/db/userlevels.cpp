@@ -4,6 +4,7 @@
 #include <set>
 
 #include "app/log.h"
+#include "db/gold.h"
 #include "util/utf8.h"
 
 namespace db {
@@ -105,16 +106,18 @@ void storeLevelList(Connection& c, const levels::LevelList& list, unsigned int f
 	for (const Row& r : c.query("SELECT id FROM map_data WHERE id IN (" + ids + ")")) {
 		haveMap.insert(static_cast<uint32_t>(std::stoul(*r[0])));
 	}
-	std::string maps;
+	std::string maps, added;
 	for (const levels::ListedLevel* l : page) {
 		if (haveMap.count(l->id) == 0) {
 			maps += std::string(maps.empty() ? "" : ",") + "(" + std::to_string(l->id) + ", " +
 				Connection::blob(l->mapData) + ")";
+			added += (added.empty() ? "" : ",") + std::to_string(l->id);
 			stats.mapsAdded++;
 		}
 	}
 	if (!maps.empty()) {
 		c.exec("INSERT INTO map_data (id, data) VALUES " + maps);
+		fillUserlevelGold(c, added); // (the rankings' most possible gold)
 	}
 }
 

@@ -223,14 +223,14 @@
 		draw();
 	}
 
-	// A leaderboard: by rank, paged here. The page comes with one block of
-	// runs (ranks from a multiple of the block size); the others are asked
-	// for when a page needs them (/level/N/scores?from=R&count=B, rows as
+	// A leaderboard or a ranking: by rank, paged here. The page comes with
+	// one block of rows (ranks from a multiple of the block size); the
+	// others are asked for when a page needs them (/level/N/scores?from=R&
+	// count=B, or the ranking's /rankings/block?...&from=R&count=B: rows as
 	// the page has them), and the blocks either side of the page ahead of
 	// time, so that next and prev do not wait. At most kKept blocks are
 	// kept: those farthest from the page go first.
-	function setUpBoard() {
-		var table = document.getElementById('board');
+	function setUpBoard(table) {
 		if (!table || !table.tBodies.length || !table.tFoot) {
 			return;
 		}
@@ -260,7 +260,7 @@
 				return;
 			}
 			blocks[b] = 'loading';
-			fetch(src + '?from=' + b * block + '&count=' + block).then(function (response) {
+			fetch(src + (src.indexOf('?') < 0 ? '?' : '&') + 'from=' + b * block + '&count=' + block).then(function (response) {
 				if (!response.ok) {
 					throw new Error('HTTP ' + response.status);
 				}
@@ -316,7 +316,14 @@
 				}
 				load(Math.floor(from / block) - 1);
 				load(Math.floor(Math.max(from, to - 1) / block) + 1);
-				history.replaceState(null, '', location.pathname + (from ? '?from=' + from : ''));
+				// (The address keeps its query, the place in it.)
+				var query = location.search.replace(/^\?/, '').split('&').filter(function (p) {
+					return p && p.indexOf('from=') !== 0;
+				});
+				if (from) {
+					query.push('from=' + from);
+				}
+				history.replaceState(null, '', location.pathname + (query.length ? '?' + query.join('&') : ''));
 			}
 			show(from, to, total, waiting ? 'loading...' : failed ? 'the runs could not be read: try again' : '');
 		}
@@ -565,9 +572,40 @@
 		});
 	}
 
+	// The rankings' form: the rows of the kind chosen (data-kinds), the
+	// others' fields left out of what is sent.
+	function setUpRankingsForm() {
+		var kinds = document.querySelectorAll('input[form="rankings"][name="ranking"]');
+		if (!kinds.length) {
+			return;
+		}
+		function show() {
+			var kind = '';
+			each(kinds, function (k) {
+				if (k.checked) {
+					kind = k.value;
+				}
+			});
+			each(document.querySelectorAll('tr[data-kinds]'), function (row) {
+				var on = row.getAttribute('data-kinds').split(' ').indexOf(kind) >= 0;
+				row.hidden = !on;
+				each(row.querySelectorAll('input'), function (field) {
+					field.disabled = !on;
+				});
+			});
+		}
+		each(kinds, function (k) {
+			k.addEventListener('change', show);
+		});
+		window.addEventListener('pageshow', show); // (a page restored by Back)
+		show();
+	}
+
 	setUpForm();
 	each(document.querySelectorAll('table.paged'), setUpResults);
-	setUpBoard();
+	setUpBoard(document.getElementById('board'));
+	setUpBoard(document.getElementById('ranking'));
+	setUpRankingsForm();
 	setUpScoresForm();
 	setUpScores();
 	setUpConfig();

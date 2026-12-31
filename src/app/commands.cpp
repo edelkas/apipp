@@ -15,6 +15,7 @@
 #include "db/traffic.h"
 #include "db/schema.h"
 #include "db/players.h"
+#include "db/gold.h"
 #include "db/userlevels.h"
 #include "gameside/gameside.h"
 #include "levels/fixture.h"
@@ -174,6 +175,7 @@ int seedLevels(const Config& config, const std::string& fixtureFile)
 		}
 		upsert(c, "INSERT INTO map_data (id, data) VALUES ", rows, " AS new ON DUPLICATE KEY UPDATE data = new.data", maps,
 			100);
+		db::fillGold(c, true, false); // (the campaign's: its maps may have changed)
 
 		db::setMetadata(c, db::kKeyLevelsSeededAt, c.scalar("SELECT UTC_TIMESTAMP()"));
 		db::setMetadata(c, db::kKeyLevelsFixture, checksum);

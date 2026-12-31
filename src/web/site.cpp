@@ -1160,4 +1160,238 @@ std::string scoresBlock(const ScoreBlock& block, scores::Board board)
 	return html + "</tbody></table>\n";
 }
 
+// -- the rankings --------------------------------------------------------------
+
+namespace {
+
+const char* const kRankingLabels[5] = {"count", "gold", "points", "average rank", "total score"};
+const char* const kRankingModes[4] = {"solo", "coop", "race", "hardcore"};
+
+std::string rankingInput(const char* type, const char* name, const std::string& value, bool on, const std::string& label,
+	const char* id = nullptr)
+{
+	return std::string("<label><input form=\"rankings\" type=\"") + type + "\" name=\"" + name + "\" value=\"" +
+		escape(value) + "\"" + (id != nullptr ? std::string(" id=\"") + id + "\"" : std::string()) + (on ? " checked" : "") +
+		"> " + escape(label) + "</label>";
+}
+
+// The ranks counted, in words: "0th", "top 20", "5th to 9th", "20th and
+// below"; "" for any.
+std::string rankRangeText(int64_t lo, int64_t hi)
+{
+	const int64_t from = std::max<int64_t>(lo, 0);
+	if (hi < 0) {
+		return from == 0 ? std::string() : ordinal(static_cast<uint64_t>(from)) + " and below";
+	}
+	if (from == hi) {
+		return ordinal(static_cast<uint64_t>(hi));
+	}
+	return from == 0 ? "top " + std::to_string(hi + 1) : ordinal(static_cast<uint64_t>(from)) + " to " +
+		ordinal(static_cast<uint64_t>(hi));
+}
+
+// "0th count, with ties: solo levels and episodes in SI, S".
+std::string rankingTitle(const RankingQuery& q)
+{
+	std::string kind;
+	if (q.kind == RankingKind::Count) {
+		const std::string range = rankRangeText(q.rankMin, q.rankMax);
+		kind = range.empty() ? "Count" : range + " count";
+	} else {
+		kind = kRankingLabels[static_cast<int>(q.kind)];
+	}
+	kind[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(kind[0])));
+	if (q.ties) {
+		kind += ", with ties";
+	}
+	auto list = [](const std::vector<std::string>& items) {
+		std::string s;
+		for (size_t i = 0; i < items.size(); i++) {
+			s += (i == 0 ? "" : i + 1 == items.size() ? " and " : ", ") + items[i];
+		}
+		return s;
+	};
+	std::vector<std::string> modes, types, tabNames;
+	for (int m : q.modes) {
+		modes.push_back(kRankingModes[m]);
+	}
+	for (scores::Board b : q.types) {
+		types.push_back(b == scores::Board::Level ? "levels" : b == scores::Board::Episode ? "episodes"
+			: b == scores::Board::Story ? "stories" : "userlevels");
+	}
+	for (const auto& [mode, tab] : q.tabs) {
+		tabNames.push_back(tabKey(mode, tab));
+	}
+	std::string what = (modes.empty() ? std::string("every mode") : list(modes)) + " " +
+		(types.empty() ? std::string("boards") : list(types));
+	if (!tabNames.empty()) {
+		what += " in " + list(tabNames);
+	}
+	return kind + ": " + what;
+}
+
+// The header's yardstick: the most a player can have, or the community's.
+std::string rankingMost(const Ranking& r)
+{
+	const RankingQuery& q = r.query;
+	switch (q.kind) {
+	case RankingKind::Count: return "most possible: " + app::thousandsOf(r.boards) + " (a run per board)";
+	case RankingKind::Gold:
+		return "most possible: " + app::thousandsOf(r.gold) + (r.boardsWithoutGold == 0 ? std::string()
+			: " (" + app::thousandsOf(r.boardsWithoutGold) + " boards whose gold is unknown left out)");
+	case RankingKind::Points: return "most possible: " + app::thousandsOf(20 * r.boards) + " (20 per board)";
+	case RankingKind::AverageRank:
+		return "best possible: 0.00 (players with " + app::thousandsOf(r.minRuns) + (r.minRuns == 1 ? " run" : " runs") +
+			" or more)";
+	case RankingKind::Score: {
+		RankedPlayer total;
+		total.sum = r.communityTotal;
+		return "community total: " + rankingValueText(total, RankingKind::Score) + " (the boards' 0ths)";
+	}
+	}
+	return "";
+}
+
+std::string rankingRow(const Ranking& r, size_t i, const std::map<uint32_t, std::string>& names)
+{
+	const RankedPlayer& p = r.players[i];
+	const auto name = names.find(p.player);
+	const std::optional<std::string> shown = name == names.end() ? std::nullopt : std::optional<std::string>(name->second);
+	const uint32_t tied = i < r.tied.size() ? r.tied[i] : static_cast<uint32_t>(i);
+	std::string rank = tied != i ? "<td class=\"n\" title=\"tied: the same as the " + ordinal(tied) + "\">" + ordinal(i) + "</td>"
+		: "<td class=\"n\">" + ordinal(i) + "</td>";
+	std::string tip;
+	if (r.query.kind == RankingKind::AverageRank || r.query.kind == RankingKind::Points) {
+		tip = " title=\"" + app::thousandsOf(p.runs) + (p.runs == 1 ? " run" : " runs") + "\"";
+	}
+	return "<tr data-rank=\"" + std::to_string(i) + "\">" + rank + "<td>" + playerLink(p.player, shown) + "</td><td class=\"n\"" +
+		tip + ">" + rankingValueText(p, r.query.kind) + "</td></tr>\n";
+}
+
+Box rankingsFormBox(const RankingQuery& q, const Ranking* r)
+{
+	std::string rows;
+	std::string kinds;
+	for (int i = 0; i < 5; i++) {
+		kinds += rankingInput("radio", "ranking", rankingKindName(static_cast<RankingKind>(i)), static_cast<int>(q.kind) == i,
+			kRankingLabels[i]) + " ";
+	}
+	rows += field("ranking", kinds);
+	// Rows for some kinds only (site.js shows them as the kind changes).
+	auto only = [](const char* kinds, const char* label, const std::string& html) {
+		return std::string("<tr data-kinds=\"") + kinds + "\"><td class=\"label\">" + label + "</td><td>" + html + "</td></tr>\n";
+	};
+	auto number = [](const char* name, int64_t v, const std::string& placeholder) {
+		return std::string("<input form=\"rankings\" type=\"number\" name=\"") + name + "\" min=\"0\" max=\"999999999\" "
+			"placeholder=\"" + escape(placeholder) + "\" value=\"" + (v >= 0 ? std::to_string(v) : std::string()) + "\">";
+	};
+	const bool count = q.kind == RankingKind::Count;
+	rows += only("count", "ranks", number("rank_min", count ? q.rankMin : 0, "0th") + " to " +
+		number("rank_max", count ? q.rankMax : 0, "any"));
+	rows += only("count points average_rank", "ties", rankingInput("radio", "ties", "0", !q.ties, "without") + " " +
+		rankingInput("radio", "ties", "1", q.ties, "with") + " <span class=\"dim\">(with: by tied rank, a tie sharing "
+		"the best place)</span>");
+	rows += only("average_rank", "at least", number("min_runs", q.minRuns, r != nullptr && r->query.kind ==
+		RankingKind::AverageRank ? std::to_string(r->minRuns) : std::string("100")) + " runs <span class=\"dim\">(empty: "
+		"the community's minimum for the selection)</span>");
+	std::string modes;
+	for (int m = 0; m < 4; m++) {
+		modes += rankingInput("checkbox", "mode", kRankingModes[m], q.modes.count(m) > 0, kRankingModes[m]) + " ";
+	}
+	rows += field("mode", modes + "<span class=\"dim\">(none: every mode)</span>");
+	std::string types;
+	for (scores::Board b : {scores::Board::Level, scores::Board::Episode, scores::Board::Story, scores::Board::Userlevel}) {
+		const std::string name = scores::boardInfo(b).name;
+		types += rankingInput("checkbox", "type", name, q.types.count(b) > 0, b == scores::Board::Story ? "stories" : name + "s") +
+			" ";
+	}
+	rows += field("type", types + "<span class=\"dim\">(none: every type)</span>");
+	std::string tabRows;
+	for (int m = 0; m < 3; m++) {
+		std::string line = std::string("<span class=\"dim\">") + kRankingModes[m] + ":</span> ";
+		for (const Tab& t : tabs()) {
+			if (t.mode == m) {
+				line += rankingInput("checkbox", "tab", tabKey(t.mode, t.tab), q.tabs.count({t.mode, t.tab}) > 0, t.prefixes) + " ";
+			}
+		}
+		tabRows += (tabRows.empty() ? "" : "<br>") + line;
+	}
+	rows += field("tab", tabRows + "<br><span class=\"dim\">(none: every tab; a tab leaves userlevels out; stories go "
+		"by their solo tab)</span>");
+	rows += "<tr><td></td><td><form id=\"rankings\" action=\"/rankings\" method=\"get\"></form>"
+		"<button form=\"rankings\" type=\"submit\">rank</button></td></tr>\n";
+	Box b = makeBox("Rankings", rows, 2);
+	b.cls = "form";
+	b.id = "rankings-form";
+	return b;
+}
+
+Box rankingsListBox(const Ranking& r, const std::map<uint32_t, std::string>& names, uint64_t from, uint64_t start, int pageSize)
+{
+	const uint64_t n = r.players.size();
+	std::string body;
+	for (uint64_t i = from; i < n && i < from + kRankingBlock; i++) {
+		body += rankingRow(r, static_cast<size_t>(i), names);
+	}
+	const std::string query = rankingQueryString(r.query);
+	const std::string self = "/rankings?" + query;
+	// Without the script: a block per page, links to the others.
+	auto at = [&self](uint64_t place, const char* label, bool on) {
+		return on ? "<a href=\"" + escape(self + "&from=" + std::to_string(place)) + "\">" + label + "</a> "
+				  : std::string("<a class=\"off\">") + label + "</a> ";
+	};
+	const uint64_t last = n == 0 ? 0 : (n - 1) / kRankingBlock * kRankingBlock;
+	const uint64_t shown = std::min<uint64_t>(n, from + kRankingBlock);
+	std::string pager = at(0, "first", from > 0) + at(from >= kRankingBlock ? from - kRankingBlock : 0, "prev", from > 0) +
+		"<span>" + (n == 0 ? std::string("none") : app::thousandsOf(from + 1) + "-" + app::thousandsOf(shown) + " of " +
+			app::thousandsOf(n)) + "</span> " + at(from + kRankingBlock, "next", from + kRankingBlock < n) +
+		at(last, "last", from < last);
+	const std::string title = rankingTitle(r.query) + ": " + app::thousandsOf(n) + (n == 1 ? " player" : " players") + "; " +
+		rankingMost(r);
+	const char* column = r.query.kind == RankingKind::Count ? "runs" : kRankingLabels[static_cast<int>(r.query.kind)];
+	Box b;
+	b.own = true;
+	b.id = "ranking";
+	b.cls = "results board ranking";
+	b.rows = "<thead>\n<tr><th colspan=\"3\">" + escape(title) + " <span class=\"dim\">(as of " +
+		utcTime(r.computedAt).substr(11) + ")</span></th></tr>\n<tr class=\"columns\" data-src=\"/rankings/block?" +
+		escape(query) + "\" data-total=\"" + std::to_string(n) + "\" data-from=\"" + std::to_string(from) +
+		"\" data-start=\"" + std::to_string(start) + "\" data-block=\"" + std::to_string(kRankingBlock) + "\" data-page=\"" +
+		std::to_string(pageSize) + "\"><th>rank</th><th>player</th><th class=\"n\">" + column + "</th></tr>\n</thead>\n<tbody>\n" +
+		(n == 0 ? "<tr><td colspan=\"3\" class=\"dim\">No player has a run there.</td></tr>\n" : body) +
+		"</tbody>\n<tfoot><tr><td colspan=\"3\" class=\"bar pager\">" + pager + "</td></tr></tfoot>\n";
+	return b;
+}
+
+} // namespace
+
+Page rankingsPage(const Site& site, const SideData& data, const RankingQuery& query, const std::string& error,
+	const Ranking* ranking, const std::map<uint32_t, std::string>& names, uint64_t from, uint64_t start, int pageSize)
+{
+	Page page;
+	page.title = "rankings";
+	page.current = "/rankings";
+	page.middle.push_back(rankingsFormBox(query, ranking));
+	if (!error.empty()) {
+		Box b = makeBox("Rankings", "<tr><td>" + escape(error) + "</td></tr>\n", 1);
+		b.cls = "results";
+		page.middle.push_back(b);
+		page.status = 400;
+	} else if (ranking != nullptr) {
+		page.middle.push_back(rankingsListBox(*ranking, names, from, start, pageSize));
+	}
+	addSideBoxes(page, site, data);
+	return page;
+}
+
+std::string rankingsBlock(const Ranking& ranking, const std::map<uint32_t, std::string>& names, uint64_t from, unsigned count)
+{
+	std::string html = "<table data-total=\"" + std::to_string(ranking.players.size()) + "\" data-from=\"" +
+		std::to_string(from) + "\"><tbody>\n";
+	for (uint64_t i = from; i < ranking.players.size() && i < from + count; i++) {
+		html += rankingRow(ranking, static_cast<size_t>(i), names);
+	}
+	return html + "</tbody></table>\n";
+}
+
 } // namespace web

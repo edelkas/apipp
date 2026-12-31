@@ -24,6 +24,7 @@
 #include "app/network_report.h"
 #include "app/settings.h"
 #include "app/toml_edit.h"
+#include "db/gold.h"
 #include "db/players.h"
 #include "dump/dump.h"
 #include "fixtures/fixtures.h"
@@ -43,6 +44,7 @@
 #include "web/data.h"
 #include "web/palettes.h"
 #include "web/pool.h"
+#include "web/rankings.h"
 #include "web/score.h"
 #include "web/search.h"
 #include "web/server.h"
@@ -640,7 +642,7 @@ void testConfig()
 		document += std::string(f.key) + " = " + app::fieldValue(f, config) + "\n";
 	}
 	std::sort(names.begin(), names.end());
-	CHECK(std::adjacent_find(names.begin(), names.end()) == names.end() && names.size() == 66);
+	CHECK(std::adjacent_find(names.begin(), names.end()) == names.end() && names.size() == 67);
 	app::Config round;
 	round.web.links.clear();
 	round.web.palette = "Classic";
@@ -904,11 +906,11 @@ void testWeb()
 	CHECK(away && away->status == 303 && away->get_header_value("Location") == "/");
 	auto nope = client.Get("/config?palette=nope");
 	CHECK(nope && nope->status == 400 && nope->get_header_value("Set-Cookie").empty());
-	auto withCookie = client.Get("/rankings", httplib::Headers{{"Cookie", "x=1; palette=Classic"}});
-	CHECK(withCookie && withCookie->status == 200 && withCookie->body.find("rankings") != std::string::npos &&
+	auto withCookie = client.Get("/levels", httplib::Headers{{"Cookie", "x=1; palette=Classic"}});
+	CHECK(withCookie && withCookie->status == 200 && withCookie->body.find("levels") != std::string::npos &&
 		withCookie->body.find("/theme.css?p=" + std::to_string(classic) + "&amp;v=") != std::string::npos &&
 		withCookie->body.find("<option value=\"classic\" selected>") != std::string::npos &&
-		withCookie->body.find("name=\"back\" value=\"/rankings\"") != std::string::npos);
+		withCookie->body.find("name=\"back\" value=\"/levels\"") != std::string::npos);
 	// The palettes by name (case aside), the default first.
 	if (withCookie) {
 		std::vector<std::string> names;
@@ -964,8 +966,15 @@ void testWeb()
 	auto notType = client.Get("/score/race/1");
 	CHECK(notType && notType->status == 404);
 	auto rankings = client.Get("/rankings");
-	CHECK(rankings && rankings->status == 200 && rankings->body.find("Not available yet") != std::string::npos &&
-		rankings->body.find("<a href=\"/rankings\" class=\"current\">") != std::string::npos);
+	CHECK(rankings && rankings->status == 503 && rankings->body.find("The database is not available.") != std::string::npos &&
+		rankings->body.find("<a href=\"/rankings\" class=\"current\">") != std::string::npos &&
+		rankings->body.find("<form id=\"rankings\"") != std::string::npos);
+	auto badRanking = client.Get("/rankings?ranking=fastest");
+	CHECK(badRanking && badRanking->status == 400 && badRanking->body.find("Rank by count, gold") != std::string::npos);
+	auto rankingBlock = client.Get("/rankings/block?ranking=gold");
+	CHECK(rankingBlock && rankingBlock->status == 503);
+	auto placeholder = client.Get("/levels");
+	CHECK(placeholder && placeholder->status == 200 && placeholder->body.find("Not available yet") != std::string::npos);
 	auto scores = client.Get("/scores");
 	CHECK(scores && scores->status == 503 && scores->body.find("<a href=\"/scores\" class=\"current\">") != std::string::npos &&
 		scores->body.find("<form id=\"scores\"") != std::string::npos);
@@ -1487,6 +1496,159 @@ void testScorePage()
 	CHECK(html.find("The replay does not read: the replay does not inflate.") != std::string::npos);
 }
 
+// The rankings: their parameters, their order and ties, their pages.
+void testRankings()
+{
+	web::RankingQuery q;
+	std::string error;
+	using Params = std::multimap<std::string, std::string>;
+	// No parameters: 0th count, solo levels and episodes.
+	CHECK(web::parseRankingQuery(Params{{"from", "100"}}, q, error) && q.kind == web::RankingKind::Count && q.rankMin == 0 &&
+		q.rankMax == 0 && !q.ties && q.modes == (std::set<int>{0}) &&
+		q.types == (std::set<scores::Board>{scores::Board::Level, scores::Board::Episode}) && q.tabs.empty());
+	const std::string defaults = web::rankingQueryString(q);
+	CHECK(defaults == "ranking=count&rank_min=0&rank_max=0&mode=solo&type=level&type=episode");
+	// What does not apply to a kind is left out; the tabs by key.
+	CHECK(web::parseRankingQuery(Params{{"ranking", "points"}, {"ties", "1"}, {"rank_min", "3"}, {"mode", "coop"},
+		{"mode", "hardcore"}, {"type", "story"}, {"tab", "SI"}, {"tab", "?"}, {"min_runs", "4"}}, q, error));
+	CHECK(q.kind == web::RankingKind::Points && q.ties && q.rankMin < 0 && q.rankMax < 0 && q.minRuns < 0 &&
+		q.modes == (std::set<int>{1, 3}) && q.types == (std::set<scores::Board>{scores::Board::Story}) &&
+		q.tabs == (std::set<std::pair<int, int>>{{0, 0}, {0, 3}}));
+	CHECK(web::rankingQueryString(q) == "ranking=points&ties=1&mode=coop&mode=hardcore&type=story&tab=SI&tab=%3F");
+	CHECK(web::parseRankingQuery(Params{{"ranking", "gold"}, {"ties", "1"}}, q, error) && !q.ties && q.modes.empty() &&
+		q.types.empty() && web::rankingQueryString(q) == "ranking=gold");
+	CHECK(web::parseRankingQuery(Params{{"ranking", "average_rank"}, {"min_runs", "5"}, {"tab", "?!"}}, q, error) &&
+		q.minRuns == 5 && web::rankingQueryString(q) == "ranking=average_rank&min_runs=5&tab=%3F%21");
+	CHECK(web::parseRankingQuery(Params{{"ranking", "count"}, {"rank_min", ""}, {"rank_max", ""}}, q, error) &&
+		q.rankMin < 0 && q.rankMax < 0 && web::rankingQueryString(q) == "ranking=count&rank_min=&rank_max=");
+	CHECK(web::parseRankingQuery(Params{{"ranking", "count"}, {"rank_max", "19"}}, q, error) && q.rankMin < 0 && q.rankMax == 19);
+	// The canonical string reads back the same.
+	web::RankingQuery back;
+	CHECK(web::parseRankingQuery(Params{{"ranking", "count"}, {"rank_min", "0"}, {"rank_max", "0"}, {"mode", "solo"},
+		{"type", "level"}, {"type", "episode"}}, back, error) && web::rankingQueryString(back) == defaults);
+	for (const Params& bad : {Params{{"ranking", "fastest"}}, Params{{"rank_min", "a"}}, Params{{"rank_min", "5"},
+			{"rank_max", "2"}}, Params{{"mode", "ninja"}}, Params{{"type", "map"}}, Params{{"tab", "ZZ"}},
+			Params{{"ranking", "average_rank"}, {"min_runs", "-1"}}}) {
+		CHECK(!web::parseRankingQuery(bad, q, error) && !error.empty());
+	}
+	CHECK(web::tabKey(0, 6) == "?!" && web::tabKey(1, 6) == "CT" && web::tabKey(0, 0) == "SI" && web::tabKey(1, 3).empty());
+
+	// The order: best first, equal values by id, ties found.
+	std::vector<web::RankedPlayer> players = {{1, 0, 3}, {2, 0, 5}, {3, 0, 3}};
+	std::vector<uint32_t> tied;
+	web::rankPlayers(players, web::RankingKind::Count, 0, tied);
+	CHECK(players.size() == 3 && players[0].player == 2 && players[1].player == 1 && players[2].player == 3 &&
+		tied == (std::vector<uint32_t>{0, 1, 1}));
+	players = {{1, 10, 5}, {2, 3, 1}, {3, 4, 2}, {4, 0, 0}, {5, 1, 2}};
+	web::rankPlayers(players, web::RankingKind::AverageRank, 2, tied); // (lower first; under 2 runs out)
+	CHECK(players.size() == 3 && players[0].player == 5 && players[1].player == 1 && players[2].player == 3 &&
+		tied == (std::vector<uint32_t>{0, 1, 1}));
+	players = {{7, 100, 1}, {8, 300, 2}};
+	web::rankPlayers(players, web::RankingKind::Score, 0, tied);
+	CHECK(players[0].player == 8 && tied == (std::vector<uint32_t>{0, 1}));
+	CHECK(web::rankingValueText({0, 6927, 1}, web::RankingKind::Score) == "115.450" &&
+		web::rankingValueText({0, 60LL * 1234567 + 30, 1}, web::RankingKind::Score) == "1,234,567.500" &&
+		web::rankingValueText({0, 9, 4}, web::RankingKind::AverageRank) == "2.25" &&
+		web::rankingValueText({0, 0, 12345}, web::RankingKind::Count) == "12,345" &&
+		web::rankingValueText({0, 2094, 9}, web::RankingKind::Gold) == "2,094");
+
+	// The pages.
+	web::Site site;
+	web::SideData side;
+	web::Ranking r;
+	r.query = web::RankingQuery();
+	r.players = {{20, 0, 9}, {21, 0, 9}, {22, 0, 4}};
+	web::rankPlayers(r.players, web::RankingKind::Count, 0, r.tied);
+	r.boards = 725;
+	r.computedAt = 1798755832; // 2026-12-31 22:23:52 UTC
+	const std::map<uint32_t, std::string> names = {{20, "a <b>"}};
+	std::string html = web::renderPage(site, web::rankingsPage(site, side, r.query, "", &r, names, 0, 0, 20));
+	CHECK(html.find("<a href=\"/rankings\" class=\"current\">") != std::string::npos && html.find("<form id=\"rankings\"") !=
+		std::string::npos);
+	CHECK(html.find(">0th count: solo levels and episodes: 3 players; most possible: 725 (a run per board) "
+		"<span class=\"dim\">(as of 22:23 UTC)</span></th>") != std::string::npos);
+	CHECK(html.find("data-src=\"/rankings/block?ranking=count&amp;rank_min=0&amp;rank_max=0&amp;mode=solo&amp;type=level&amp;"
+		"type=episode\" data-total=\"3\" data-from=\"0\" data-start=\"0\" data-block=\"100\" data-page=\"20\"><th>rank</th>"
+		"<th>player</th><th class=\"n\">runs</th>") != std::string::npos);
+	CHECK(html.find("<tr data-rank=\"0\"><td class=\"n\">0th</td><td><a href=\"/player/20\">a &lt;b&gt;</a></td>"
+		"<td class=\"n\">9</td></tr>") != std::string::npos);
+	CHECK(html.find("<tr data-rank=\"1\"><td class=\"n\" title=\"tied: the same as the 0th\">1st</td><td><a href=\"/player/21\">"
+		"<span class=\"dim\">player 21</span></a></td><td class=\"n\">9</td></tr>") != std::string::npos);
+	// The form: the query's choices checked, the kinds' own rows marked.
+	CHECK(html.find("name=\"ranking\" value=\"count\" checked> count") != std::string::npos &&
+		html.find("name=\"mode\" value=\"solo\" checked> solo") != std::string::npos &&
+		html.find("name=\"mode\" value=\"coop\"> coop") != std::string::npos &&
+		html.find("name=\"type\" value=\"episode\" checked> episodes") != std::string::npos &&
+		html.find("name=\"type\" value=\"story\"> stories") != std::string::npos &&
+		html.find("name=\"tab\" value=\"?!\"> ?! / !?") != std::string::npos &&
+		html.find("<tr data-kinds=\"count\"><td class=\"label\">ranks</td>") != std::string::npos &&
+		html.find("<tr data-kinds=\"count points average_rank\"><td class=\"label\">ties</td>") != std::string::npos);
+	const std::string block = web::rankingsBlock(r, names, 2, 100);
+	CHECK(block.find("<table data-total=\"3\" data-from=\"2\"><tbody>\n<tr data-rank=\"2\">") == 0 &&
+		block.find("data-rank=\"1\"") == std::string::npos);
+	// The yardsticks.
+	web::Ranking g = r;
+	g.query.kind = web::RankingKind::Gold;
+	g.gold = 2094;
+	g.boardsWithoutGold = 2;
+	html = web::renderPage(site, web::rankingsPage(site, side, g.query, "", &g, names, 0, 0, 20));
+	CHECK(html.find("Gold: solo levels and episodes: 3 players; most possible: 2,094 (2 boards whose gold is unknown left out)") !=
+		std::string::npos && html.find("<th class=\"n\">gold</th>") != std::string::npos);
+	g.query.kind = web::RankingKind::Score;
+	g.query.modes.clear();
+	g.query.types.clear();
+	g.query.tabs = {{0, 0}, {1, 6}};
+	g.communityTotal = 60 * 1000 + 6;
+	html = web::renderPage(site, web::rankingsPage(site, side, g.query, "", &g, names, 0, 0, 20));
+	CHECK(html.find("Total score: every mode boards in SI and CT: 3 players; community total: 1,000.100 (the boards&#39; 0ths)") !=
+		std::string::npos);
+	g.query.kind = web::RankingKind::AverageRank;
+	g.query.ties = true;
+	g.minRuns = 100;
+	html = web::renderPage(site, web::rankingsPage(site, side, g.query, "", &g, names, 0, 0, 20));
+	CHECK(html.find("Average rank, with ties: every mode boards in SI and CT: 3 players; best possible: 0.00 (players with "
+		"100 runs or more)") != std::string::npos && html.find("placeholder=\"100\"") != std::string::npos);
+	g.query.kind = web::RankingKind::Count;
+	g.query.rankMin = 0;
+	g.query.rankMax = 19;
+	CHECK(web::renderPage(site, web::rankingsPage(site, side, g.query, "", &g, names, 0, 0, 20)).find(">Top 20 count, with ties") !=
+		std::string::npos);
+	g.query.rankMin = 5;
+	g.query.rankMax = -1;
+	CHECK(web::renderPage(site, web::rankingsPage(site, side, g.query, "", &g, names, 0, 0, 20)).find(">5th and below count") !=
+		std::string::npos);
+	web::Ranking empty;
+	html = web::renderPage(site, web::rankingsPage(site, side, empty.query, "", &empty, names, 0, 0, 20));
+	CHECK(html.find("No player has a run there.") != std::string::npos);
+	const web::Page wrong = web::rankingsPage(site, side, empty.query, "A bad query.", nullptr, names, 0, 0, 20);
+	CHECK(wrong.status == 400 && web::renderPage(site, wrong).find("A bad query.") != std::string::npos);
+
+	// The cache: kept for its seconds, the oldest going past the most.
+	web::RankingCache cache;
+	auto kept = std::make_shared<web::Ranking>(r);
+	kept->computedAt = 1000;
+	cache.keep("a", kept);
+	CHECK(cache.find("a", 300, 1299) == kept && cache.find("a", 300, 1300) == nullptr && cache.find("a", 300, 1000) == nullptr);
+	for (size_t i = 0; i <= web::RankingCache::kCached; i++) {
+		auto k = std::make_shared<web::Ranking>(r);
+		k->computedAt = 2000 + static_cast<int64_t>(i);
+		cache.keep("k" + std::to_string(i), k);
+	}
+	CHECK(cache.find("k0", 300, 2001) == nullptr && cache.find("k1", 300, 2001) != nullptr);
+
+	// The boards' gold from a map: entity type 2's count.
+	std::string map(0x4c6, '\0');
+	const uint16_t four = 4, one = 1;
+	std::memcpy(&map[0x476 + 2 * 2], &four, 2);
+	std::memcpy(&map[0x476], &one, 2);
+	map += std::string(5 * 5, '\x01');
+	std::string zlib(compressBound(static_cast<uLong>(map.size())), '\0');
+	uLongf size = static_cast<uLongf>(zlib.size());
+	compress(reinterpret_cast<Bytef*>(&zlib[0]), &size, reinterpret_cast<const Bytef*>(map.data()), static_cast<uLong>(map.size()));
+	zlib.resize(size);
+	CHECK(db::goldOfMap(zlib) == std::optional<uint32_t>(4) && !db::goldOfMap("not a map"));
+}
+
 // The scores function: its parameters, and its pages and blocks rendered.
 void testScoresPage()
 {
@@ -1921,6 +2083,7 @@ int main(int argc, char** argv)
 	testScoresPage();
 	testReplay();
 	testScorePage();
+	testRankings();
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures == 0 ? 0 : 1;
 }

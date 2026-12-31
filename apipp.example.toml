@@ -97,6 +97,7 @@ latest_top = 20              # ... only runs ranked 0th to 19th (0: any)
 latest_userlevels = 5        # rows of the latest userlevels
 latest_refresh = 10          # seconds between reads of those lists
 stats_refresh = 60           # seconds between recounts of the stats
+rankings_refresh = 300       # seconds a computed ranking is kept (0: computed for each page)
 search_max = 1000            # search results sent at most (the browser pages them)
 search_page = 20             # ... per page at first (10 to 100)
 links = [{ name = "Discord", url = "https://discord.gg/nplusplus" }]

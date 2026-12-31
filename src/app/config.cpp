@@ -293,6 +293,7 @@ const std::vector<Field> kFields = {
 	{"web", "latest_userlevels", FieldType::Integer, 0, 100, Live::Web, APIPP_AT(web.latestUserlevels)},
 	{"web", "latest_refresh", FieldType::Seconds, 1, 86400, Live::Web, APIPP_AT(web.latestRefresh)},
 	{"web", "stats_refresh", FieldType::Seconds, 1, 86400, Live::Web, APIPP_AT(web.statsRefresh)},
+	{"web", "rankings_refresh", FieldType::Seconds, 0, 86400, Live::Web, APIPP_AT(web.rankingsRefresh)},
 	{"web", "search_max", FieldType::Integer, 1, 10000, Live::Web, APIPP_AT(web.searchMax)},
 	{"web", "search_page", FieldType::Integer, 10, 100, Live::Web, APIPP_AT(web.searchPage)},
 	{"web", "palette", FieldType::String, 0, 0, Live::Web, APIPP_AT(web.palette)},

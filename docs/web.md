@@ -36,7 +36,9 @@ chain, and the key). There is no HTTP-to-HTTPS redirect.
 | `/scores` | the scores function ([below](#the-scores-function)) |
 | `/scores/block?...&from=N&count=C&before=ID` (or `after=ID`) | a block of its list, for site.js |
 | `/scores/count?...` | its total: up to 10,001 (`10,000+`), -1 when counting took over 3 s |
-| `/rankings`, `/levels`, `/userlevels`, `/players` | the bar's other functions: not there yet (a message) |
+| `/rankings` | the rankings ([below](#the-rankings)); `?from=N`: the ranking at place N |
+| `/rankings/block?...&from=N&count=C` | a block of a ranking, for site.js |
+| `/levels`, `/userlevels`, `/players` | the bar's other functions: not there yet (a message) |
 | `/search` | the search ([below](#search)) |
 | `/level/N`, `/episode/N`, `/story/N`, `/userlevel/N` | the board's page ([below](#the-boards-pages)); `?from=R`: the leaderboard at rank R |
 | `/level/N/scores?from=R&count=C` (and the others') | a block of the leaderboard, for site.js |
@@ -265,7 +267,8 @@ planner gets them:
   not blacklisted (the ranking's own rule), so with a rank range those two
   conditions are left out, which leaves the new index `rank_board`
   (`rank`, board) covering: the latest 0ths are an index range sorted by
-  id;
+  id (since schema 9, `ranking_rank`, which begins with the same two
+  columns, in its place: [the rankings](#the-rankings));
 - a player: `player_board` or `player_best_by_board`;
 - obsolete runs out: `NOT obsolete`; blacklisted players out:
   `player_id NOT IN (SELECT player_id FROM blacklist)`.
@@ -300,7 +303,74 @@ default list is 4 s; capped, 40-110 ms, up to 0.35 s for a sparse filter.
 When the list's end is reached page by page, the total is known exactly.
 
 End to end (`curl`, the test database, warm): a page 5-14 ms, a block
-4-51 ms, a count 3-33 ms.
+4-51 ms, a count 3-33 ms. With `ranking_rank` (0.15.0), the rank filters
+again: pages 6-11 ms, counts 3-15 ms.
+
+## The rankings
+
+The bar's *rankings*: players ranked by their ranked runs (a player's best
+on a board, simulated, the player not blacklisted: the runs with a
+`rank`) on the boards a selection names. A form, then the ranking.
+
+| Field | `?` | |
+|---|---|---|
+| ranking | `ranking=` | `count` (default), `gold`, `points`, `average_rank`, `score` (total score) |
+| ranks | `rank_min=`, `rank_max=` | count only: the ranks counted (`0` to `19`: a top 20 count; empty: no bound). Default 0th to 0th |
+| ties | `ties=1` | count, points and average rank: by `tied_rank` instead of `rank` (a tie sharing the best place of it) |
+| at least | `min_runs=` | average rank only: the runs a player needs to be ranked. Empty: the community's minimum (inne's): per type, the boards selected up to 100 levels, 50 episodes, 10 stories (100 userlevels), summed, at most 100 |
+| mode | `mode=` (any number) | `solo`, `coop`, `race`, `hardcore` (the stories); none: every mode |
+| type | `type=` (any number) | `level`, `episode`, `story`, `userlevel`; none: every type |
+| tab | `tab=` (any number) | the campaign's tabs by their codes' start (`SI`, `S`, `SL`, `?`, `SU`, `!`, `?!`, `CI`, ... `RT`); none: every tab. A tab leaves userlevels out (they have none); a story goes by its solo tab |
+
+A board is in the selection when its type, its mode (a story's being
+*hardcore*) and its tab are among those ticked (or none is ticked). With
+no parameters: the 0th count of solo levels and episodes. The form shows
+the rows that apply to the kind chosen and sends only those.
+
+The values: **count**, the runs (in the range of ranks); **gold**, their
+gold (`gold_count`, ngine's); **points**, 20 for a 0th down to 1 for a
+19th (`20 - rank` over ranks 0-19, as on [a player's page](#a-players-page));
+**average rank**, the ranks' mean (two decimals, lower first); **total
+score**, the scores added up (seconds, as N++ shows them). Best first;
+equal values by player id, a tie's tooltip naming the place it shares.
+
+The ranking's header says what it is (`0th count: solo levels and
+episodes: 48 players`) and its yardstick:
+
+| Ranking | Yardstick |
+|---|---|
+| count | the most possible: the boards selected (a run each) |
+| gold | the most possible: the boards' gold added up (the `gold` column: the maps' gold pieces, an episode's levels', a story's episodes'; boards whose gold is unknown are left out and counted) |
+| points | the most possible: 20 per board |
+| average rank | the best possible, 0.00, with the runs needed |
+| total score | the community's total: the boards' 0th scores added up |
+
+The SI levels' gold is 2,094 (and so their episodes' and stories'). The
+ranking is paged like a leaderboard (blocks of 100 places, site.js asking
+for more: `/rankings/block`); the page's address keeps the query and the
+place.
+
+### Its queries
+
+Per type, one scan of the runs: `SELECT player_id[, value] FROM t s WHERE
+rank range AND board condition`, the board condition as for the scores
+function (the campaign's (mode, tab) groups are runs of ids: `BETWEEN`
+each; userlevels' modes: a subquery), the rank range `rank >= 0` (every
+ranked run), the count's range, or 0-19 for points. Two indexes (schema
+9) cover them: `ranking_rank` (`rank`, board, `player_id`, `gold_count`,
+`score`) and `ranking_tied` (`tied_rank`, board, `player_id`). The rows
+are streamed (`mysql_use_result`) and added up per player here, then
+sorted.
+
+Grouping in MySQL instead (`GROUP BY player_id` over the same covering
+range) was far slower: 0.5 s on the test database's solo levels, 4-5 s on
+the scratch database's 200,000 players (its temporary table); added up
+here, 0.1-0.17 s and 0.2-0.26 s. A computed ranking is kept for `[web]
+rankings_refresh` seconds (300; at most 32 kept, the oldest going), so
+other pages and blocks of it take 3 ms. The two indexes' cost: re-ranking
+every board of the scratch database's busiest player (46,891 runs, and a
+200,000-run board) takes 18.7-20.5 s against 17.1-18.2 s with schema 8's
+`rank_board`.
 
 ## A run's page
 
@@ -488,6 +558,20 @@ allowing only the site's own files (no inline scripts or styles), `Referrer-Poli
 `no-cache`; fonts a week, the icon a day. `[web] threads` (8) requests at
 once; idle connections close after 5 s. DEBUG logs every request (method,
 path, status, size, the visitor's address).
+
+## Checked (0.15.0, 2026-12-31)
+
+Against rankings computed apart (SQL joining the boards tables for the
+selection, the sums in Python), every place of 14 rankings on the test
+database the same, players and values: 0th count of solo levels and
+episodes, top 20 count, every rank with ties (coop levels), userlevels'
+0ths with ties, 5th and below (solo and hardcore, SI and SU), gold (SI
+levels; all), points (with ties; solo), average rank (the default
+minimum; 5 runs with ties, S and C tabs), total score (hardcore, SI,
+race userlevels: none); and on the scratch database two rankings of
+199,999 players. The yardsticks as their own SQL gives them. In Chrome:
+the form's rows following the kind, a query sent and shown, the last page
+and page 5,000 of 199,999 players, a page opened at place 150,000.
 
 ## Checked (0.14.0, 2026-12-31)
 

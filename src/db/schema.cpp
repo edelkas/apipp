@@ -4,6 +4,8 @@
 #include <iterator>
 #include <vector>
 
+#include "db/gold.h"
+
 namespace db {
 
 const char* const kKeySchemaVersion = "schema_version";
@@ -57,13 +59,16 @@ const char* const kTables[] = {
 	// The official campaign. mode: 0 solo, 1 co-op, 2 race. tab: the
 	// source slot (0 intro, 1 N++, 2 legacy, 3 ?, 4 ultimate, 5 !, 6
 	// TEN++). scores: the non-obsolete scores of players not blacklisted
-	// (kept up to date).
+	// (kept up to date). gold: the gold on the board's maps (a level's from
+	// its map, an episode's and a story's summed; NULL without a map), for
+	// the rankings' most possible (db/gold.h).
 	"CREATE TABLE IF NOT EXISTS stories ("
 	" id INT UNSIGNED NOT NULL PRIMARY KEY,"
 	" code VARCHAR(16) NOT NULL UNIQUE,"
 	" mode TINYINT UNSIGNED NOT NULL,"
 	" tab TINYINT UNSIGNED NOT NULL,"
-	" scores INT UNSIGNED NOT NULL DEFAULT 0)",
+	" scores INT UNSIGNED NOT NULL DEFAULT 0,"
+	" gold INT UNSIGNED NULL)",
 
 	// story_id: NULL for the episodes outside a story (the X row, co-op
 	// and race).
@@ -74,6 +79,7 @@ const char* const kTables[] = {
 	" tab TINYINT UNSIGNED NOT NULL,"
 	" story_id INT UNSIGNED NULL,"
 	" scores INT UNSIGNED NOT NULL DEFAULT 0,"
+	" gold INT UNSIGNED NULL,"
 	" FOREIGN KEY (story_id) REFERENCES stories (id))",
 
 	// episode_id: NULL for the levels of the secret tabs (?, !, ?! and !?),
@@ -86,6 +92,7 @@ const char* const kTables[] = {
 	" tab TINYINT UNSIGNED NOT NULL,"
 	" episode_id INT UNSIGNED NULL,"
 	" scores INT UNSIGNED NOT NULL DEFAULT 0,"
+	" gold INT UNSIGNED NULL,"
 	" FOREIGN KEY (episode_id) REFERENCES episodes (id))",
 
 	// Levels published by players. timestamp: when it was published;
@@ -100,6 +107,7 @@ const char* const kTables[] = {
 	" `timestamp` DATETIME NOT NULL,"
 	" updated_at DATETIME NOT NULL,"
 	" scores INT UNSIGNED NOT NULL DEFAULT 0,"
+	" gold INT UNSIGNED NULL,"
 	// A player's maps, their favs read off the index (the player's page).
 	" INDEX player_favs (player_id, fav_count),"
 	" FOREIGN KEY (player_id) REFERENCES players (id))",
@@ -137,15 +145,16 @@ std::string scoresTable(const char* name, const char* board, const char* boardTa
 		sql += " parent_type TINYINT UNSIGNED NULL,"
 			" parent_id INT UNSIGNED NULL,";
 	}
-	// The board in rank order; a player's runs on a board.
 	// The board in rank order; a player's runs on a board; a player's best
 	// runs by board with their ranks, read off the index (the player's
 	// page, by mode: a range of boards); the runs of a range of ranks, on
-	// any board (the scores function).
+	// any board, with what the rankings add up (the scores function, the
+	// rankings), and the same by tied rank (the rankings with ties).
 	sql += std::string(" INDEX board_rank (") + board + ", `rank`)," +
 		" INDEX player_board (player_id, " + board + ")," +
 		" INDEX player_best_by_board (player_id, obsolete, " + board + ", `rank`)," +
-		" INDEX rank_board (`rank`, " + board + ")," +
+		" INDEX ranking_rank (`rank`, " + board + ", player_id, gold_count, score)," +
+		" INDEX ranking_tied (tied_rank, " + board + ", player_id)," +
 		" FOREIGN KEY (player_id) REFERENCES players (id)," +
 		" FOREIGN KEY (" + board + ") REFERENCES " + boardTable + " (id))";
 	return sql;
@@ -255,6 +264,29 @@ std::vector<std::vector<std::string>> upgradeSteps()
 			"-index story_scores player_best",
 			"-index userlevel_scores player_best",
 		},
+		{
+			// 8 -> 9: the rankings. The boards' gold, filled from the maps;
+			// the scores' rank ranges with what a ranking adds up, and the
+			// same by tied rank (ranking_rank leads with rank_board's
+			// columns, which it replaces).
+			"+column stories gold INT UNSIGNED NULL",
+			"+column episodes gold INT UNSIGNED NULL",
+			"+column levels gold INT UNSIGNED NULL",
+			"+column userlevels gold INT UNSIGNED NULL",
+			"!fill-gold",
+			"+index level_scores ranking_rank (`rank`, level_id, player_id, gold_count, score)",
+			"+index episode_scores ranking_rank (`rank`, episode_id, player_id, gold_count, score)",
+			"+index story_scores ranking_rank (`rank`, story_id, player_id, gold_count, score)",
+			"+index userlevel_scores ranking_rank (`rank`, userlevel_id, player_id, gold_count, score)",
+			"+index level_scores ranking_tied (tied_rank, level_id, player_id)",
+			"+index episode_scores ranking_tied (tied_rank, episode_id, player_id)",
+			"+index story_scores ranking_tied (tied_rank, story_id, player_id)",
+			"+index userlevel_scores ranking_tied (tied_rank, userlevel_id, player_id)",
+			"-index level_scores rank_board",
+			"-index episode_scores rank_board",
+			"-index story_scores rank_board",
+			"-index userlevel_scores rank_board",
+		},
 	};
 }
 
@@ -264,10 +296,17 @@ bool indexExists(Connection& c, const std::string& table, const std::string& nam
 		c.quote(table) + " AND index_name = " + c.quote(name) + " LIMIT 1").empty();
 }
 
+bool columnExists(Connection& c, const std::string& table, const std::string& name)
+{
+	return !c.query("SELECT 1 FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = " +
+		c.quote(table) + " AND column_name = " + c.quote(name) + " LIMIT 1").empty();
+}
+
 // An upgrade's statement. "+index TABLE NAME (COLUMNS)" adds an index and
-// "-index TABLE NAME" drops one, each only when needed, so that a step
-// that stopped part way can run again; CREATE TABLE IF NOT EXISTS creates
-// what is missing; anything else runs as it is.
+// "-index TABLE NAME" drops one, "+column TABLE NAME DEFINITION" adds a
+// column, each only when needed, so that a step that stopped part way can
+// run again; "!fill-gold" fills the boards' gold (db/gold.h); CREATE
+// TABLE IF NOT EXISTS creates what is missing; anything else runs as it is.
 void runUpgradeStatement(Connection& c, const std::string& sql);
 
 std::string tableName(const std::string& sql)
@@ -299,6 +338,18 @@ int createMissing(Connection& c, const std::vector<std::string>& statements)
 void runUpgradeStatement(Connection& c, const std::string& sql)
 {
 	const bool add = sql.compare(0, 7, "+index ") == 0, drop = sql.compare(0, 7, "-index ") == 0;
+	if (sql == "!fill-gold") {
+		fillGold(c, true, true);
+		return;
+	}
+	if (sql.compare(0, 8, "+column ") == 0) {
+		const size_t tableEnd = sql.find(' ', 8), nameEnd = sql.find(' ', tableEnd + 1);
+		const std::string table = sql.substr(8, tableEnd - 8), name = sql.substr(tableEnd + 1, nameEnd - tableEnd - 1);
+		if (!columnExists(c, table, name)) {
+			c.exec("ALTER TABLE " + table + " ADD COLUMN " + name + " " + sql.substr(nameEnd + 1));
+		}
+		return;
+	}
 	if (add || drop) {
 		const size_t tableEnd = sql.find(' ', 7);
 		const std::string table = sql.substr(7, tableEnd - 7);

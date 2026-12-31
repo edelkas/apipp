@@ -14,6 +14,7 @@
 #include "app/config.h"
 #include "web/data.h"
 #include "web/pool.h"
+#include "web/rankings.h"
 #include "web/site.h"
 
 namespace httplib {
@@ -75,6 +76,9 @@ private:
 	Fonts faces_; // which fonts there are
 	mutable std::mutex lookLock_;
 	std::shared_ptr<const Look> look_;
+	RankingCache rankings_; // computed rankings, kept [web] rankings_refresh seconds
+	// The ranking of `q`: kept, or computed now (and kept).
+	std::shared_ptr<const Ranking> ranking(const RankingQuery& q, double keep);
 };
 
 // The palette a request's cookie names (index), -1 for none or unknown.

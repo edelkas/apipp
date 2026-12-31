@@ -22,7 +22,9 @@ Conventions:
 - `scores` columns are denormalized: the count of non-obsolete scores of
   players not blacklisted, kept up to date ([scores.md](scores.md)).
 
-Schema version 8. Version 7 had `player_best` (`player_id`, `obsolete`,
+Schema version 9. Version 8 had no `gold` on the boards tables and had
+`rank_board` (`rank`, board) where `ranking_rank` is, and no
+`ranking_tied`; version 7 had `player_best` (`player_id`, `obsolete`,
 `rank`) where `player_best_by_board` is; version 6 lacked `rank_board` on the scores tables (the
 scores function's rank ranges); version 5 lacked the indexes of the player's page
 (`player_best` on the scores tables, `player_favs` on `userlevels`, which
@@ -79,6 +81,7 @@ The official campaign, from the levels fixture (`seed levels`,
 | `name` | VARCHAR(128) | levels only: the title (`the basics`) |
 | `mode` | TINYINT UNSIGNED | 0 solo, 1 co-op, 2 race |
 | `tab` | TINYINT UNSIGNED | 0 intro, 1 N++, 2 legacy, 3 ?, 4 ultimate, 5 !, 6 TEN++ |
+| `gold` | INT UNSIGNED NULL | the gold pieces on the map (entity type 2's count); an episode's: its levels' summed, a story's: its episodes'. NULL when a map is not there or does not read (shorter than its entity counts). Filled by `seed levels` and `upgrade` (schema 9) |
 | `episode_id` | INT UNSIGNED NULL | levels: `id / 5`; NULL in the secret tabs, which have no episodes |
 | `story_id` | INT UNSIGNED NULL | episodes: `id / 5`; NULL outside a story |
 | `scores` | INT UNSIGNED | denormalized (above) |
@@ -111,6 +114,7 @@ the newest pages and a slow sweep of the older ones).
 | `timestamp` | DATETIME | when it was published |
 | `updated_at` | DATETIME | when a field last changed (at first, when it was added) |
 | `scores` | INT UNSIGNED | denormalized (above) |
+| `gold` | INT UNSIGNED NULL | the gold on its map, as the campaign's (set when its map is stored; `import` fills those it lacks) |
 
 A userlevel row is written only when a field differs from the list; then
 `updated_at` is set.
@@ -200,10 +204,12 @@ Indexes: `board_rank` (board, `rank`) for a board in order, `player_board`
 (`player_id`, board) for a player's runs on a board, `player_best_by_board`
 (`player_id`, `obsolete`, board, `rank`) for a player's best runs and their
 ranks without reading the rows, on a range of boards: a mode's (the
-player's page: [web.md](web.md#a-players-page); an obsolete run has no rank), `rank_board` (`rank`, board) for the runs of
-a range of ranks on every board (the scores function:
-[web.md](web.md#the-scores-function); only best runs of players not
-blacklisted have one). Only `score`, `frame_count`, `gold_count`, `engine`,
+player's page: [web.md](web.md#a-players-page); an obsolete run has no rank), `ranking_rank` (`rank`, board,
+`player_id`, `gold_count`, `score`) for the runs of a range of ranks on
+every board, with what a ranking adds up (the scores function and the
+rankings: [web.md](web.md#the-rankings); only best runs of players not
+blacklisted have a rank), `ranking_tied` (`tied_rank`, board,
+`player_id`) for the same by tied rank. Only `score`, `frame_count`, `gold_count`, `engine`,
 `rank`, `tied_rank` and `obsolete` change after a run is added, and
 `og_score` once: a run first seen through `get_replay` has none until a
 board lists it.

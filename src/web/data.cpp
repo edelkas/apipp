@@ -34,7 +34,7 @@ std::vector<LatestScore> readLatestScores(db::Connection& c, int type, int count
 	// The newest ranked runs (the player's best, simulated, not
 	// blacklisted) by replay id, the server's order within a type (the
 	// level type's unfolded runs, with made ids, left out). With `top`,
-	// those ranked that high: the rank_board index's range, its ids sorted.
+	// those ranked that high: the ranking_rank index's range, its ids sorted.
 	static const char* const scores[3] = {"level_scores", "episode_scores", "story_scores"};
 	static const char* const boards[3] = {"levels", "episodes", "stories"};
 	static const char* const columns[3] = {"level_id", "episode_id", "story_id"};

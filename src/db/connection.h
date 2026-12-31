@@ -6,6 +6,7 @@
 // through and one catch reports it.
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -52,6 +53,10 @@ public:
 	uint64_t exec(const std::string& sql);
 	// A statement with a result.
 	std::vector<Row> query(const std::string& sql);
+	// A statement with a large result: `row` is called with each row as it
+	// comes from the server, not kept (values as text, NUL-terminated; null
+	// for NULL). The connection takes nothing else until it returns.
+	void each(const std::string& sql, const std::function<void(const char* const* values)>& row);
 	// The first column of the first row ("" for none or NULL).
 	std::string scalar(const std::string& sql);
 	uint64_t lastInsertId() const;

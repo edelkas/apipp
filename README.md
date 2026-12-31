@@ -42,9 +42,11 @@ official server's data. Work in progress. So far:
   replay's analysis: its inputs as runs of keys); the players' pages (who,
   highscoring on the campaign by mode, mapping); the scores function (the
   campaign's runs newest first, by type, mode, tab, ranks and player,
-  paged by replay id); a palette per visitor; a frame of tiles around it
-  all. The other functions (rankings, levels, userlevels, players) come
-  next.
+  paged by replay id); the rankings (players by count in a range of
+  ranks, gold, points, average rank or total score, on any modes, types
+  and tabs, with ties or not, against the most possible or the
+  community's total); a palette per visitor; a frame of tiles around it
+  all. The other functions (levels, userlevels, players) come next.
 - **Settings from the command line** (`apipp config`, docs/config.md): any
   setting shown or changed in the file, its comments kept; at `start`'s
   prompt the live ones (intervals, log levels, most of the web pages')

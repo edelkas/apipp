@@ -49,7 +49,7 @@ settings change at its next start.
 | `[log]` `level`, `console_level` | `[general]`, `[database]`, `[steam]`: the connections and the account are opened once |
 | `[userlevels]` `newest_interval`, `sweep_interval`; `[scores]`' four intervals: the scheduler takes them before its next request (a task turned on is due at once; a shorter interval is due within it; a longer one keeps its next turn) | `[log]` `path`, `append`: the file is opened once |
 | `[network]`: the rates' window, the report's refresh and colors | `[server]`: the requests' server, paths, timeout and retries (a server changed mid-run would mix two servers' data) |
-| `[web]`: `palette`, `frame`, `links`, `latest_*`, `stats_refresh`, `search_max`, `search_page`; `[web.colors]` | `[userlevels]` `first_id`: the stored userlevels depend on it |
+| `[web]`: `palette`, `frame`, `links`, `latest_*`, `stats_refresh`, `rankings_refresh`, `search_max`, `search_page`; `[web.colors]` | `[userlevels]` `first_id`: the stored userlevels depend on it |
 | | `[web]` `enabled`, `address`, `port`, `tls_cert`, `tls_key`, `threads`: the socket; `game_dir`: the fonts are read once |
 
 ## [general]
@@ -180,6 +180,7 @@ The web pages `apipp start` serves ([web.md](web.md)).
 | `latest_userlevels` | `5` | rows of the latest userlevels |
 | `latest_refresh` | `10` | seconds between reads of those lists |
 | `stats_refresh` | `60` | seconds between recounts of the stats |
+| `rankings_refresh` | `300` | seconds a computed ranking is kept for the pages that ask for it again (0 to 86400; 0: computed for each page). A ranking older than this is computed again at the next page that asks for it |
 | `search_max` | `1000` | search results sent at most (1 to 10000); the browser pages them |
 | `search_page` | `20` | search results per page at first (10 to 100) |
 | `links` | Discord | the links box: `[{ name = "Discord", url = "https://discord.gg/nplusplus" }, ...]` (https://, http:// or /) |

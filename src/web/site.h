@@ -13,6 +13,7 @@
 #include "app/config.h"
 #include "web/boards.h"
 #include "web/players.h"
+#include "web/rankings.h"
 #include "web/score.h"
 #include "web/scorelist.h"
 #include "web/search.h"
@@ -129,6 +130,15 @@ Page scoresPage(const Site& site, const SideData& data, const ScoreQuery& query,
 	const ScoreBlock* block, uint64_t start, int pageSize);
 // A block of it for site.js: <table data-from data-more><tbody>.
 std::string scoresBlock(const ScoreBlock& block, scores::Board board);
+// The rankings function: its form, then the ranking (none: the form alone,
+// or the error), the block from place `from` (names: the block's players'),
+// the browser opening it at place `start`.
+Page rankingsPage(const Site& site, const SideData& data, const RankingQuery& query, const std::string& error,
+	const Ranking* ranking, const std::map<uint32_t, std::string>& names, uint64_t from, uint64_t start, int pageSize);
+// A block of it for site.js: <table data-total data-from><tbody>.
+std::string rankingsBlock(const Ranking& ranking, const std::map<uint32_t, std::string>& names, uint64_t from, unsigned count);
+// The places the rankings' pages send at once (a block).
+const unsigned kRankingBlock = 100;
 // A run's page: its fields and downloads, then its replay's analysis
 // (paged and sorted in the browser).
 Page scorePage(const Site& site, const SideData& data, const ScoreDetail& score, int pageSize);
