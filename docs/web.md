@@ -38,6 +38,8 @@ chain, and the key). There is no HTTP-to-HTTPS redirect.
 | `/scores/count?...` | its total: up to 10,001 (`10,000+`), -1 when counting took over 3 s |
 | `/rankings` | the rankings ([below](#the-rankings)); `?from=N`: the ranking at place N |
 | `/rankings/block?...&from=N&count=C` | a block of a ranking, for site.js |
+| `/spreads` | the spreads ([below](#the-spreads)); `?from=N`: from place N |
+| `/spreads/block?...&from=N&count=C` | a block of the spreads, for site.js |
 | `/levels`, `/episodes`, `/stories` | the campaign's lists ([below](#the-campaigns-lists)); `?mode=M&tab=N` |
 | `/userlevels`, `/players` | the bar's other functions: not there yet (a message) |
 | `/search` | the search ([below](#search)) |
@@ -359,7 +361,8 @@ function (the campaign's (mode, tab) groups are runs of ids: `BETWEEN`
 each; userlevels' modes: a subquery), the rank range `rank >= 0` (every
 ranked run), the count's range, or 0-19 for points. Two indexes (schema
 9) cover them: `ranking_rank` (`rank`, board, `player_id`, `gold_count`,
-`score`) and `ranking_tied` (`tied_rank`, board, `player_id`). The rows
+`score`) and `ranking_tied` (`tied_rank`, board, `player_id`; since
+schema 10 `ranking_tied_score`, with `score` too, for the spreads). The rows
 are streamed (`mysql_use_result`) and added up per player here, then
 sorted.
 
@@ -378,7 +381,10 @@ every board of the scratch database's busiest player (46,891 runs, and a
 The bar's *levels*, *episodes* and *stories*: every board of the type, by a
 mode and a tab. A form (mode: any or one the type has, `mode=solo`;
 tab: any or one of that mode's, `tab=N`, the game's tab number, the list
-following the mode), then the boards, sorted by a click on any column's
+following the mode; an empty one: any), then the boards. With neither
+parameter, levels and episodes show solo's SI tab (125 levels, 25
+episodes: a light first page; the form sends both fields, empty for any),
+stories every one (65). The boards are sorted by a click on any column's
 header and paged in the browser (`[web] search_page` rows a page), by ID
 at first:
 
@@ -586,6 +592,60 @@ allowing only the site's own files (no inline scripts or styles), `Referrer-Poli
 `no-cache`; fonts a week, the icon a day. `[web] threads` (8) requests at
 once; idle connections close after 5 s. DEBUG logs every request (method,
 path, status, size, the visitor's address).
+
+## The spreads
+
+The bar's *spreads*: the boards of one type by the spread of their scores
+between two ranks, largest or smallest first. The form:
+
+| Field | Parameter | |
+|---|---|---|
+| type | `type=level\|episode\|story` | one type (no "any": spreads of different types do not compare); levels at first |
+| mode | `mode=solo\|coop\|race` | empty: any; solo at first; the list follows the type (stories: solo) |
+| tab | `tab=N` | empty: any (at first); the list follows the type and mode |
+| ranks | `rank_min=A&rank_max=B` | A below B; 0th to 1st at first |
+| ties | `ties=1` | by tied rank (`tied_rank`, as the rankings with ties); without at first |
+| order | `order=largest\|smallest` | largest at first |
+
+With none of these parameters, the defaults. A board's spread is its best
+score ranked from A to B minus its worst (inne's `MAX - MIN`), in seconds
+as the scores are. A board with fewer runs than B gives the spread to its
+last ranked run (0th to 99th on a 50-run board: 0th to 49th); a board
+with fewer than two runs in the range has none and is left out (the
+header counts them). With ties, the range is of tied ranks: a tie at 0th
+of five runs puts all five at 0 and the next at 5, so 0th to 1st is the
+tie's spread, 0.
+
+The list: # (the place in the order, from 0), mode, tab, code, name
+(levels; else the code links), spread (its tooltip: the best and worst
+scores, their ranks, the runs counted). Equal spreads go by board id.
+Paged as the rankings are: the page has a block of 100, site.js asks
+`/spreads/block` for the others; kept `[web] rankings_refresh` seconds
+like a ranking (at most 32).
+
+Computed by streaming the runs in the range off `ranking_rank` (`rank`,
+board, ..., `score`) or, with ties, `ranking_tied_score` (`tied_rank`,
+board, `player_id`, `score`; schema 10, in place of `ranking_tied`: an
+index range scan on it needed the rows for the score), the boards
+selected as the rankings select them, and keeping each board's best and
+worst here. Measured: on the test database every query 5-62 ms (all
+3,345 levels with runs, 0th to 999th, with ties: 60 ms); on the scratch
+database, 204,688 ranked runs with ties (0th to 999,999th) 94 ms; a kept
+list 4-6 ms. In MySQL, `GROUP BY` over the same ranges took 0.6 s
+(without ties) and 3.7 s (with ties, before schema 10) on the test
+database.
+
+## Checked (0.17.0, 2026-12-31)
+
+Twelve spreads on the test database against SQL (`MAX - MIN` grouped by
+board, `HAVING COUNT(*) >= 2`, ordered by the spread and id), every row
+through all the blocks: the defaults, 0th to 19th with and without ties,
+0th to 999th of every mode both ways, coop's CT from 5th to 9th, race
+(none with two runs), episodes, stories, coop stories (none); six on the
+scratch database. In Chrome: the type refilling the mode and tab lists,
+a query sent and kept in the form, the last page, a page from place 1000
+and the next one. The campaign lists' new defaults (solo SI for levels
+and episodes, every story) and an emptied mode sent.
 
 ## Checked (0.16.0, 2026-12-31)
 

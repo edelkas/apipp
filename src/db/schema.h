@@ -16,8 +16,9 @@ namespace db {
 // 5: failed_replays (0.5.1). 6: the indexes of the player's page (0.11.0).
 // 7: the index of the scores function's rank ranges (0.12.0). 8: a player's
 // best runs indexed by board (0.14.0). 9: the boards' gold, the rankings'
-// indexes (0.15.0).
-const int kSchemaVersion = 9;
+// indexes (0.15.0). 10: the tied rank's index with the score, for the
+// spreads (0.17.0).
+const int kSchemaVersion = 10;
 
 // Metadata keys.
 extern const char* const kKeySchemaVersion;   // the schema's version

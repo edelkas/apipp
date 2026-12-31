@@ -197,6 +197,21 @@ std::shared_ptr<const Ranking> WebServer::ranking(const RankingQuery& q, double 
 	return r;
 }
 
+std::shared_ptr<const SpreadList> WebServer::spreadList(const SpreadQuery& q, double keep)
+{
+	const std::string key = spreadQueryString(q);
+	const int64_t now = static_cast<int64_t>(std::time(nullptr));
+	if (std::shared_ptr<const SpreadList> kept = spreads_.find(key, keep, now)) {
+		return kept;
+	}
+	auto r = std::make_shared<const SpreadList>(pool_->run([&](db::Connection& c) { return computeSpreads(c, q); }));
+	APIPP_LOG_INFO("web: spreads %s: %zu boards in %.2f s", key.c_str(), r->spreads.size(), r->seconds);
+	if (keep > 0) {
+		spreads_.keep(key, r);
+	}
+	return r;
+}
+
 SideData WebServer::side() const { return source_.side(); }
 
 void WebServer::loadFiles()
@@ -348,7 +363,7 @@ void WebServer::routes()
 	});
 	for (const Function& f : functions()) {
 		const std::string path = f.path;
-		if (path == "/scores" || path == "/rankings" || path == "/levels" || path == "/episodes" || path == "/stories") {
+		if (path == "/scores" || path == "/rankings" || path == "/spreads" || path == "/levels" || path == "/episodes" || path == "/stories") {
 			continue; // (below)
 		}
 		s.Get(path, [this, page, path](const httplib::Request& req, httplib::Response& res) {
@@ -761,6 +776,81 @@ void WebServer::routes()
 		}
 		res.set_header("Cache-Control", "no-cache");
 		res.set_content(rankingsBlock(*r, shown, from, count), kHtml);
+	});
+	// The spreads: the form, and the spreads from place `from` (as the
+	// rankings); a block of them for site.js.
+	auto typePairs = [](db::Connection& c) {
+		std::map<scores::Board, std::vector<std::pair<int, int>>> out;
+		for (scores::Board b : {scores::Board::Level, scores::Board::Episode, scores::Board::Story}) {
+			out[b] = campaignTabs(c, b);
+		}
+		return out;
+	};
+	s.Get("/spreads", [this, page, typePairs](const httplib::Request& req, httplib::Response& res) {
+		const std::shared_ptr<const Look> look = this->look();
+		const Site site = siteFor(req, *look);
+		const int pageSize = look->web.searchPage;
+		SpreadQuery query;
+		std::string error;
+		const bool valid = parseSpreadQuery(paramsOf(req), query, error);
+		if (pool_ == nullptr) {
+			Page p = spreadsPage(site, side(), query, "The database is not available.", {}, nullptr, 0, 0, pageSize);
+			p.status = 503;
+			page(res, site, p);
+			return;
+		}
+		const uint64_t start = numberParam(req, "from", 0, 0xffffffffULL);
+		uint64_t from = start / kRankingBlock * kRankingBlock;
+		std::map<scores::Board, std::vector<std::pair<int, int>>> pairs;
+		std::shared_ptr<const SpreadList> list;
+		try {
+			pairs = pool_->run([&](db::Connection& c) { return typePairs(c); });
+			if (valid) {
+				list = spreadList(query, look->web.rankingsRefresh);
+				const uint64_t n = list->spreads.size();
+				if (n > 0 && from >= n) {
+					from = (n - 1) / kRankingBlock * kRankingBlock; // (past the end: the last block)
+				}
+			}
+		} catch (const db::Error& e) {
+			APIPP_LOG_WARNING("web: spreads: %s", e.what());
+			Page p = spreadsPage(site, side(), query, "The database failed (logged). Try again later.", pairs, nullptr, 0, 0,
+				pageSize);
+			p.status = 503;
+			page(res, site, p);
+			return;
+		}
+		const uint64_t n = list ? list->spreads.size() : 0;
+		page(res, site, spreadsPage(site, side(), query, error, pairs, list.get(), from,
+			std::min(start, std::max<uint64_t>(n, 1) - 1), pageSize));
+	});
+	s.Get("/spreads/block", [this](const httplib::Request& req, httplib::Response& res) {
+		auto text = [&res](int status, const std::string& t) {
+			res.status = status;
+			res.set_content(t + "\n", "text/plain; charset=utf-8");
+		};
+		SpreadQuery query;
+		std::string error;
+		if (!parseSpreadQuery(paramsOf(req), query, error)) {
+			text(400, error);
+			return;
+		}
+		if (pool_ == nullptr) {
+			text(503, "the database is not available");
+			return;
+		}
+		const uint64_t from = numberParam(req, "from", 0, 0xffffffffULL);
+		const unsigned count = static_cast<unsigned>(std::max<uint64_t>(1, numberParam(req, "count", kRankingBlock, kRankingBlock)));
+		std::shared_ptr<const SpreadList> list;
+		try {
+			list = spreadList(query, look()->web.rankingsRefresh);
+		} catch (const db::Error& e) {
+			APIPP_LOG_WARNING("web: spreads block: %s", e.what());
+			text(503, "the database failed (logged)");
+			return;
+		}
+		res.set_header("Cache-Control", "no-cache");
+		res.set_content(spreadsBlock(*list, from, count), kHtml);
 	});
 	// A player's scores: the scores function's, by them.
 	s.Get("/player/(\\d{1,10})/scores", [](const httplib::Request& req, httplib::Response& res) {

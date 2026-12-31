@@ -16,6 +16,11 @@ bool parseCampaignQuery(const std::map<std::string, std::string>& params, scores
 	q = CampaignQuery();
 	q.board = board;
 	error.clear();
+	if (params.count("mode") == 0 && params.count("tab") == 0 && board != scores::Board::Story) {
+		q.mode = 0;
+		q.tab = 0;
+		return true;
+	}
 	const auto mode = params.find("mode");
 	if (mode != params.end() && !mode->second.empty()) {
 		const char* const names[3] = {"solo", "coop", "race"};

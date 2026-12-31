@@ -210,6 +210,7 @@ const std::vector<Function>& functions()
 	static const std::vector<Function> list = {
 		{"/scores", "scores"},
 		{"/rankings", "rankings"},
+		{"/spreads", "spreads"},
 		{"/levels", "levels"},
 		{"/episodes", "episodes"},
 		{"/stories", "stories"},
@@ -1180,61 +1181,89 @@ std::string tabPrefix(int mode, int tab)
 	return std::to_string(tab);
 }
 
-Box campaignFormBox(const CampaignQuery& q, const std::vector<std::pair<int, int>>& pairs)
+// The modes `pairs` (a type's (mode, tab)s) has, in order.
+std::vector<int> modesOf(const std::vector<std::pair<int, int>>& pairs)
 {
-	const std::string kind = kCampaignPlurals[static_cast<int>(q.board)];
-	// The modes the type has; per mode (and "any"), its tabs and labels
-	// (site.js fills the tab list as the mode changes: data-tabs).
 	std::vector<int> modes;
 	for (const auto& [mode, tab] : pairs) {
 		if (std::find(modes.begin(), modes.end(), mode) == modes.end()) {
 			modes.push_back(mode);
 		}
 	}
-	auto tabsOf = [&pairs](int mode) {
-		std::vector<std::pair<int, std::string>> out;
-		for (int tab = 0; tab <= 6; tab++) {
-			std::string label;
-			for (const auto& [m, t] : pairs) {
-				if (t == tab && (mode < 0 || m == mode)) {
-					label += (label.empty() ? "" : " / ") + tabPrefix(m, t);
-				}
-			}
-			if (!label.empty()) {
-				out.push_back({tab, label});
+	return modes;
+}
+
+// A mode's tabs (any mode's: -1) in `pairs`, with their labels ("SI / CI").
+std::vector<std::pair<int, std::string>> tabsOf(const std::vector<std::pair<int, int>>& pairs, int mode)
+{
+	std::vector<std::pair<int, std::string>> out;
+	for (int tab = 0; tab <= 6; tab++) {
+		std::string label;
+		for (const auto& [m, t] : pairs) {
+			if (t == tab && (mode < 0 || m == mode)) {
+				label += (label.empty() ? "" : " / ") + tabPrefix(m, t);
 			}
 		}
-		return out;
-	};
+		if (!label.empty()) {
+			out.push_back({tab, label});
+		}
+	}
+	return out;
+}
+
+// Per mode (and "any"), its tabs: {"any":[["0","SI / CI"],...],"solo":...}
+// (site.js fills the tab list from it as the mode changes).
+std::string tabChoicesJson(const std::vector<std::pair<int, int>>& pairs)
+{
+	std::vector<int> modes = modesOf(pairs);
+	modes.insert(modes.begin(), -1);
 	std::string table = "{";
-	for (int m = -1; m < 3; m++) {
-		if (m >= 0 && std::find(modes.begin(), modes.end(), m) == modes.end()) {
-			continue;
-		}
+	for (int m : modes) {
 		table += std::string(table.size() > 1 ? "," : "") + "\"" + (m < 0 ? "any" : modeName(m)) + "\":[";
 		bool first = true;
-		for (const auto& [tab, label] : tabsOf(m)) {
+		for (const auto& [tab, label] : tabsOf(pairs, m)) {
 			table += std::string(first ? "" : ",") + "[\"" + std::to_string(tab) + "\",\"" + label + "\"]";
 			first = false;
 		}
 		table += "]";
 	}
-	table += "}";
-	std::string modeSelect = "<select form=\"campaign\" name=\"mode\" id=\"campaign-mode\">" + option("", "any", q.mode < 0);
-	for (int m : modes) {
-		modeSelect += option(modeName(m), modeName(m), q.mode == m);
+	return table + "}";
+}
+
+// The mode select (any, the modes `pairs` has) of form `form`.
+std::string modeSelect(const char* form, const std::vector<std::pair<int, int>>& pairs, int mode)
+{
+	std::string html = std::string("<select form=\"") + form + "\" name=\"mode\" id=\"campaign-mode\">" +
+		option("", "any", mode < 0);
+	for (int m : modesOf(pairs)) {
+		html += option(modeName(m), modeName(m), mode == m);
 	}
-	std::string tabSelect = "<select form=\"campaign\" name=\"tab\" id=\"campaign-tab\" data-tabs=\"" + escape(table) + "\">" +
-		option("", "any", q.tab < 0);
+	return html + "</select>";
+}
+
+// The tab select (any, the mode's tabs) of form `form`, with the choices
+// for site.js (data-tabs).
+std::string tabSelect(const char* form, const std::vector<std::pair<int, int>>& pairs, int mode, int tab,
+	const std::string& choices)
+{
+	std::string html = std::string("<select form=\"") + form + "\" name=\"tab\" id=\"campaign-tab\" data-tabs=\"" +
+		escape(choices) + "\">" + option("", "any", tab < 0);
 	bool listed = false;
-	for (const auto& [tab, label] : tabsOf(q.mode)) {
-		tabSelect += option(std::to_string(tab), label, tab == q.tab);
-		listed = listed || tab == q.tab;
+	for (const auto& [t, label] : tabsOf(pairs, mode)) {
+		html += option(std::to_string(t), label, t == tab);
+		listed = listed || t == tab;
 	}
-	if (q.tab >= 0 && !listed) {
-		tabSelect += option(std::to_string(q.tab), tabLabel(q.mode, q.tab), true); // (asked for, though it has none)
+	if (tab >= 0 && !listed) {
+		html += option(std::to_string(tab), tabLabel(mode, tab), true); // (asked for, though it has none)
 	}
-	std::string rows = field("mode", modeSelect + "</select>") + field("tab", tabSelect + "</select>");
+	return html + "</select>";
+}
+
+Box campaignFormBox(const CampaignQuery& q, const std::vector<std::pair<int, int>>& pairs)
+{
+	const std::string kind = kCampaignPlurals[static_cast<int>(q.board)];
+	std::string rows = field("mode", modeSelect("campaign", pairs, q.mode)) +
+		field("tab", tabSelect("campaign", pairs, q.mode, q.tab, tabChoicesJson(pairs)));
 	rows += "<tr><td></td><td><form id=\"campaign\" action=\"/" + kind + "\" method=\"get\"></form>"
 		"<button form=\"campaign\" type=\"submit\">show</button></td></tr>\n";
 	std::string title = kind;
@@ -1315,6 +1344,155 @@ Page campaignPage(const Site& site, const SideData& data, const CampaignQuery& q
 	}
 	addSideBoxes(page, site, data);
 	return page;
+}
+
+// -- the spreads ---------------------------------------------------------------
+
+namespace {
+
+const char* const kSpreadTypes[3] = {"levels", "episodes", "stories"};
+
+// "Largest 0th to 1st spreads, with ties: solo levels in SI".
+std::string spreadTitle(const SpreadQuery& q)
+{
+	std::string s = std::string(q.smallest ? "Smallest " : "Largest ") + ordinal(static_cast<uint64_t>(q.rankMin)) + " to " +
+		ordinal(static_cast<uint64_t>(q.rankMax)) + " spreads" + (q.ties ? ", with ties" : "") + ": " +
+		(q.mode >= 0 ? std::string(modeName(q.mode)) + " " : std::string("every mode's ")) + kSpreadTypes[static_cast<int>(q.board)];
+	if (q.tab >= 0) {
+		s += " in " + tabLabel(q.mode, q.tab);
+	}
+	return s;
+}
+
+std::string spreadRow(const SpreadList& list, size_t i)
+{
+	const Spread& s = list.spreads[i];
+	const bool level = list.query.board == scores::Board::Level;
+	const char* path = boardPath(list.query.board);
+	// (The ranks: tied ranks with ties.)
+	const std::string tip = scoreText(s.high) + " (" + ordinal(s.highRank) + ") to " + scoreText(s.low) + " (" +
+		ordinal(s.lowRank) + "), " + std::to_string(s.runs) + " runs";
+	return "<tr data-rank=\"" + std::to_string(i) + "\"><td class=\"n\">" + std::to_string(i) + "</td><td>" +
+		(s.mode >= 0 && s.mode < 3 ? kModeTitles[s.mode] : "?") + "</td><td>" + escape(tabPrefix(s.mode, s.tab)) + "</td>" +
+		(level ? "<td class=\"nowrap\">" + escape(s.code) + "</td><td>" + link(path, s.board, escape(s.name)) + "</td>"
+			: "<td class=\"nowrap\">" + link(path, s.board, escape(s.code)) + "</td>") +
+		"<td class=\"n\" title=\"" + escape(tip) + "\">" + scoreText(s.spread()) + "</td></tr>\n";
+}
+
+Box spreadsFormBox(const SpreadQuery& q, const std::map<scores::Board, std::vector<std::pair<int, int>>>& pairs)
+{
+	auto radio = [](const char* name, const char* value, bool on, const char* label) {
+		return std::string("<label><input form=\"spreads\" type=\"radio\" name=\"") + name + "\" value=\"" + value + "\"" +
+			(on ? " checked" : "") + "> " + label + "</label>";
+	};
+	auto number = [](const char* name, int64_t v) {
+		return std::string("<input form=\"spreads\" type=\"number\" name=\"") + name + "\" min=\"0\" max=\"999999999\" value=\"" +
+			std::to_string(v) + "\">";
+	};
+	// Per type, per mode (and any), the tabs (site.js refills the mode and
+	// tab lists as the type and mode change: data-tabs).
+	std::string table = "{";
+	std::string typeSelect = "<select form=\"spreads\" name=\"type\" id=\"campaign-type\">";
+	const std::vector<std::pair<int, int>> none;
+	for (scores::Board b : {scores::Board::Level, scores::Board::Episode, scores::Board::Story}) {
+		const auto it = pairs.find(b);
+		table += std::string(table.size() > 1 ? "," : "") + "\"" + scores::boardInfo(b).name + "\":" +
+			tabChoicesJson(it == pairs.end() ? none : it->second);
+		typeSelect += option(scores::boardInfo(b).name, kSpreadTypes[static_cast<int>(b)], q.board == b);
+	}
+	table += "}";
+	const auto it = pairs.find(q.board);
+	const std::vector<std::pair<int, int>>& own = it == pairs.end() ? none : it->second;
+	std::string rows = field("type", typeSelect + "</select>");
+	rows += field("mode", modeSelect("spreads", own, q.mode));
+	rows += field("tab", tabSelect("spreads", own, q.mode, q.tab, table));
+	rows += field("ranks", number("rank_min", q.rankMin) + " to " + number("rank_max", q.rankMax) +
+		" <span class=\"dim\">(fewer runs: to the last)</span>");
+	rows += field("ties", radio("ties", "0", !q.ties, "without") + " " + radio("ties", "1", q.ties, "with") +
+		" <span class=\"dim\">(with: by tied rank)</span>");
+	rows += field("order", radio("order", "largest", !q.smallest, "largest") + " " +
+		radio("order", "smallest", q.smallest, "smallest"));
+	rows += "<tr><td></td><td><form id=\"spreads\" action=\"/spreads\" method=\"get\"></form>"
+		"<button form=\"spreads\" type=\"submit\">show</button></td></tr>\n";
+	Box b = makeBox("Spreads", rows, 2);
+	b.cls = "form";
+	return b;
+}
+
+Box spreadsListBox(const SpreadList& list, uint64_t from, uint64_t start, int pageSize)
+{
+	const bool level = list.query.board == scores::Board::Level;
+	const int columns = level ? 6 : 5;
+	const uint64_t n = list.spreads.size();
+	std::string body;
+	for (uint64_t i = from; i < n && i < from + kRankingBlock; i++) {
+		body += spreadRow(list, static_cast<size_t>(i));
+	}
+	const std::string query = spreadQueryString(list.query);
+	const std::string self = "/spreads?" + query;
+	// Without the script: a block per page, links to the others.
+	auto at = [&self](uint64_t place, const char* label, bool on) {
+		return on ? "<a href=\"" + escape(self + "&from=" + std::to_string(place)) + "\">" + label + "</a> "
+				  : std::string("<a class=\"off\">") + label + "</a> ";
+	};
+	const uint64_t last = n == 0 ? 0 : (n - 1) / kRankingBlock * kRankingBlock;
+	const uint64_t shown = std::min<uint64_t>(n, from + kRankingBlock);
+	const std::string pager = at(0, "first", from > 0) + at(from >= kRankingBlock ? from - kRankingBlock : 0, "prev", from > 0) +
+		"<span>" + (n == 0 ? std::string("none") : app::thousandsOf(from + 1) + "-" + app::thousandsOf(shown) + " of " +
+			app::thousandsOf(n)) + "</span> " + at(from + kRankingBlock, "next", from + kRankingBlock < n) +
+		at(last, "last", from < last);
+	const char* one = level ? "level" : list.query.board == scores::Board::Episode ? "episode" : "story";
+	std::string title = spreadTitle(list.query) + ": " + app::thousandsOf(n) + " " + (n == 1 ? one :
+		kSpreadTypes[static_cast<int>(list.query.board)]);
+	if (list.boards > n) {
+		title += " (" + app::thousandsOf(list.boards - n) + " with fewer than two runs in the range left out)";
+	}
+	Box b;
+	b.own = true;
+	b.id = "spreads-list";
+	b.cls = "results board spreads";
+	b.rows = "<thead>\n<tr><th colspan=\"" + std::to_string(columns) + "\">" + escape(title) + " <span class=\"dim\">(as of " +
+		utcTime(list.computedAt).substr(11) + ")</span></th></tr>\n<tr class=\"columns\" data-src=\"/spreads/block?" +
+		escape(query) + "\" data-total=\"" + std::to_string(n) + "\" data-from=\"" + std::to_string(from) + "\" data-start=\"" +
+		std::to_string(start) + "\" data-block=\"" + std::to_string(kRankingBlock) + "\" data-page=\"" + std::to_string(pageSize) +
+		"\"><th class=\"n\">#</th><th>mode</th><th>tab</th><th>code</th>" + (level ? "<th>name</th>" : "") +
+		"<th class=\"n\">spread</th></tr>\n</thead>\n<tbody>\n" +
+		(n == 0 ? "<tr><td colspan=\"" + std::to_string(columns) + "\" class=\"dim\">No board has two runs there.</td></tr>\n"
+			: body) +
+		"</tbody>\n<tfoot><tr><td colspan=\"" + std::to_string(columns) + "\" class=\"bar pager\">" + pager + "</td></tr></tfoot>\n";
+	return b;
+}
+
+} // namespace
+
+Page spreadsPage(const Site& site, const SideData& data, const SpreadQuery& query, const std::string& error,
+	const std::map<scores::Board, std::vector<std::pair<int, int>>>& pairs, const SpreadList* list, uint64_t from,
+	uint64_t start, int pageSize)
+{
+	Page page;
+	page.title = "spreads";
+	page.current = "/spreads";
+	page.middle.push_back(spreadsFormBox(query, pairs));
+	if (!error.empty()) {
+		Box b = makeBox("Spreads", "<tr><td>" + escape(error) + "</td></tr>\n", 1);
+		b.cls = "results";
+		page.middle.push_back(b);
+		page.status = 400;
+	} else if (list != nullptr) {
+		page.middle.push_back(spreadsListBox(*list, from, start, pageSize));
+	}
+	addSideBoxes(page, site, data);
+	return page;
+}
+
+std::string spreadsBlock(const SpreadList& list, uint64_t from, unsigned count)
+{
+	std::string html = "<table data-total=\"" + std::to_string(list.spreads.size()) + "\" data-from=\"" + std::to_string(from) +
+		"\"><tbody>\n";
+	for (uint64_t i = from; i < list.spreads.size() && i < from + count; i++) {
+		html += spreadRow(list, static_cast<size_t>(i));
+	}
+	return html + "</tbody></table>\n";
 }
 
 // -- the rankings --------------------------------------------------------------

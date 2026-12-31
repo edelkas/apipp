@@ -149,12 +149,13 @@ std::string scoresTable(const char* name, const char* board, const char* boardTa
 	// runs by board with their ranks, read off the index (the player's
 	// page, by mode: a range of boards); the runs of a range of ranks, on
 	// any board, with what the rankings add up (the scores function, the
-	// rankings), and the same by tied rank (the rankings with ties).
+	// rankings, the spreads), and the same by tied rank with the score (the
+	// rankings and spreads with ties).
 	sql += std::string(" INDEX board_rank (") + board + ", `rank`)," +
 		" INDEX player_board (player_id, " + board + ")," +
 		" INDEX player_best_by_board (player_id, obsolete, " + board + ", `rank`)," +
 		" INDEX ranking_rank (`rank`, " + board + ", player_id, gold_count, score)," +
-		" INDEX ranking_tied (tied_rank, " + board + ", player_id)," +
+		" INDEX ranking_tied_score (tied_rank, " + board + ", player_id, score)," +
 		" FOREIGN KEY (player_id) REFERENCES players (id)," +
 		" FOREIGN KEY (" + board + ") REFERENCES " + boardTable + " (id))";
 	return sql;
@@ -286,6 +287,18 @@ std::vector<std::vector<std::string>> upgradeSteps()
 			"-index episode_scores rank_board",
 			"-index story_scores rank_board",
 			"-index userlevel_scores rank_board",
+		},
+		{
+			// 9 -> 10: the spreads with ties: the tied rank's index with the
+			// score, in place of ranking_tied (which it begins with).
+			"+index level_scores ranking_tied_score (tied_rank, level_id, player_id, score)",
+			"+index episode_scores ranking_tied_score (tied_rank, episode_id, player_id, score)",
+			"+index story_scores ranking_tied_score (tied_rank, story_id, player_id, score)",
+			"+index userlevel_scores ranking_tied_score (tied_rank, userlevel_id, player_id, score)",
+			"-index level_scores ranking_tied",
+			"-index episode_scores ranking_tied",
+			"-index story_scores ranking_tied",
+			"-index userlevel_scores ranking_tied",
 		},
 	};
 }

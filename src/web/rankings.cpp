@@ -41,14 +41,6 @@ std::string last(const std::multimap<std::string, std::string>& params, const ch
 
 bool usesTies(RankingKind k) { return k == RankingKind::Count || k == RankingKind::Points || k == RankingKind::AverageRank; }
 
-// The boards of one type a query selects: a condition on the scores'
-// board column ("" all of them), their count and gold.
-struct Selection {
-	bool any = false;
-	std::string condition;
-	uint64_t boards = 0, gold = 0, withoutGold = 0;
-};
-
 // A group of boards (a mode and tab of the campaign's; a mode of the
 // userlevels') and whether the query takes it.
 bool takes(const RankingQuery& q, scores::Board type, int mode, int tab)
@@ -67,9 +59,11 @@ bool takes(const RankingQuery& q, scores::Board type, int mode, int tab)
 	return true;
 }
 
-Selection select(db::Connection& c, const RankingQuery& q, scores::Board type)
+} // namespace
+
+BoardSelection selectBoards(db::Connection& c, const RankingQuery& q, scores::Board type)
 {
-	Selection s;
+	BoardSelection s;
 	const scores::BoardInfo& b = scores::boardInfo(type);
 	const std::string column = std::string("s.") + b.column;
 	const bool userlevel = type == scores::Board::Userlevel;
@@ -110,6 +104,8 @@ Selection select(db::Connection& c, const RankingQuery& q, scores::Board type)
 	}
 	return s;
 }
+
+namespace {
 
 // inne's minimum for the average rank (the community's): per type, the
 // boards selected up to 100 levels, 50 episodes, 10 stories (100
@@ -355,7 +351,7 @@ Ranking computeRanking(db::Connection& c, const RankingQuery& q)
 	std::unordered_map<uint32_t, RankedPlayer> sums;
 	std::vector<std::pair<scores::Board, uint64_t>> selected;
 	for (scores::Board type : {scores::Board::Level, scores::Board::Episode, scores::Board::Story, scores::Board::Userlevel}) {
-		const Selection s = select(c, q, type);
+		const BoardSelection s = selectBoards(c, q, type);
 		if (!s.any) {
 			continue;
 		}
@@ -392,38 +388,6 @@ Ranking computeRanking(db::Connection& c, const RankingQuery& q)
 	out.computedAt = static_cast<int64_t>(std::time(nullptr));
 	out.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
 	return out;
-}
-
-std::shared_ptr<const Ranking> RankingCache::find(const std::string& key, double seconds, int64_t now)
-{
-	std::lock_guard<std::mutex> hold(lock_);
-	auto it = rankings_.find(key);
-	if (it == rankings_.end()) {
-		return nullptr;
-	}
-	if (static_cast<double>(now - it->second->computedAt) >= seconds) {
-		rankings_.erase(it);
-		return nullptr;
-	}
-	return it->second;
-}
-
-void RankingCache::keep(const std::string& key, std::shared_ptr<const Ranking> r)
-{
-	std::lock_guard<std::mutex> hold(lock_);
-	rankings_[key] = std::move(r);
-	while (rankings_.size() > kCached) {
-		auto oldest = std::min_element(rankings_.begin(), rankings_.end(), [](const auto& a, const auto& b) {
-			return a.second->computedAt < b.second->computedAt;
-		});
-		rankings_.erase(oldest);
-	}
-}
-
-void RankingCache::clear()
-{
-	std::lock_guard<std::mutex> hold(lock_);
-	rankings_.clear();
 }
 
 } // namespace web

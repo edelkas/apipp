@@ -225,7 +225,7 @@
 		draw();
 	}
 
-	// A leaderboard or a ranking: by rank, paged here. The page comes with
+	// A leaderboard, a ranking or the spreads: by rank, paged here. The page comes with
 	// one block of rows (ranks from a multiple of the block size); the
 	// others are asked for when a page needs them (/level/N/scores?from=R&
 	// count=B, or the ranking's /rankings/block?...&from=R&count=B: rows as
@@ -603,31 +603,43 @@
 		show();
 	}
 
-	// The campaign lists' form: the tab list follows the mode; an empty
-	// field is not sent.
+	// The campaign lists' and spreads' forms: the tab list follows the type
+	// (when there is a choice of it) and the mode. Every field is sent,
+	// empty for any (no parameters at all: the page's defaults).
 	function setUpCampaignForm() {
 		var mode = document.getElementById('campaign-mode');
 		var tab = document.getElementById('campaign-tab');
 		if (!mode || !tab) {
 			return;
 		}
+		var type = document.getElementById('campaign-type');
 		var tabs = JSON.parse(tab.getAttribute('data-tabs'));
-		mode.addEventListener('change', function () {
+		// (With a type: its modes first, the mode kept if it has it.)
+		function fillModes() {
+			var keep = mode.value;
+			var byMode = tabs[type.value] || {};
+			mode.textContent = '';
+			mode.add(new Option('any', ''));
+			each(['solo', 'coop', 'race'], function (m) {
+				if (byMode[m]) {
+					mode.add(new Option(m, m, false, m === keep));
+				}
+			});
+			fill();
+		}
+		function fill() {
 			var keep = tab.value;
+			var byMode = type ? tabs[type.value] || {} : tabs;
 			tab.textContent = '';
 			tab.add(new Option('any', ''));
-			each(tabs[mode.value || 'any'] || [], function (t) {
+			each(byMode[mode.value || 'any'] || [], function (t) {
 				tab.add(new Option(t[1], t[0], false, t[0] === keep));
 			});
-		});
-		window.addEventListener('pageshow', function () { // (a page restored by Back)
-			mode.disabled = tab.disabled = false;
-		});
-		document.getElementById('campaign').addEventListener('submit', function () {
-			each([mode, tab], function (f) {
-				f.disabled = f.value === '';
-			});
-		});
+		}
+		mode.addEventListener('change', fill);
+		if (type) {
+			type.addEventListener('change', fillModes);
+		}
 	}
 
 	setUpForm();
@@ -635,6 +647,7 @@
 	each(document.querySelectorAll('table.paged'), setUpResults);
 	setUpBoard(document.getElementById('board'));
 	setUpBoard(document.getElementById('ranking'));
+	setUpBoard(document.getElementById('spreads-list'));
 	setUpRankingsForm();
 	setUpScoresForm();
 	setUpScores();

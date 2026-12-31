@@ -4,7 +4,7 @@
 // their ranked runs (a player's best on each board, not blacklisted) on the
 // boards a selection names: by count (in a range of ranks), gold, points,
 // average rank or total score. Computed by streaming the runs off an index
-// (ranking_rank, or ranking_tied with ties) and adding them up here; kept
+// (ranking_rank, or ranking_tied_score with ties) and adding them up here; kept
 // for [web] rankings_refresh seconds.
 
 #include <cstdint>
@@ -83,18 +83,61 @@ std::string rankingValueText(const RankedPlayer& p, RankingKind kind);
 // The ranking of `q`, from the database.
 Ranking computeRanking(db::Connection& c, const RankingQuery& q);
 
-// Computed rankings by their canonical query, each kept `seconds` (0: none
-// kept), at most kCached of them (the oldest goes).
-class RankingCache {
+// The boards of one type `q` selects (its modes, types, tabs): a condition
+// on the scores' board column, s.<column> ("" every board of the type),
+// their count and gold; none when `any` is false. Each of the campaign's
+// (mode, tab) groups is a run of ids (checked: else a subquery).
+struct BoardSelection {
+	bool any = false;
+	std::string condition;
+	uint64_t boards = 0, gold = 0, withoutGold = 0;
+};
+BoardSelection selectBoards(db::Connection& c, const RankingQuery& q, scores::Board type);
+
+// Computed results (a ranking, a list of spreads: a T with computedAt) by
+// their canonical query, each kept `seconds` (0: none kept), at most
+// kCached of them (the oldest goes).
+template <typename T>
+class KeptResults {
 public:
 	static const size_t kCached = 32;
-	std::shared_ptr<const Ranking> find(const std::string& key, double seconds, int64_t now);
-	void keep(const std::string& key, std::shared_ptr<const Ranking> r);
-	void clear();
+	std::shared_ptr<const T> find(const std::string& key, double seconds, int64_t now)
+	{
+		std::lock_guard<std::mutex> hold(lock_);
+		auto it = kept_.find(key);
+		if (it == kept_.end()) {
+			return nullptr;
+		}
+		if (static_cast<double>(now - it->second->computedAt) >= seconds) {
+			kept_.erase(it);
+			return nullptr;
+		}
+		return it->second;
+	}
+	void keep(const std::string& key, std::shared_ptr<const T> r)
+	{
+		std::lock_guard<std::mutex> hold(lock_);
+		kept_[key] = std::move(r);
+		while (kept_.size() > kCached) {
+			auto oldest = kept_.begin();
+			for (auto it = kept_.begin(); it != kept_.end(); ++it) {
+				if (it->second->computedAt < oldest->second->computedAt) {
+					oldest = it;
+				}
+			}
+			kept_.erase(oldest);
+		}
+	}
+	void clear()
+	{
+		std::lock_guard<std::mutex> hold(lock_);
+		kept_.clear();
+	}
 
 private:
 	std::mutex lock_;
-	std::map<std::string, std::shared_ptr<const Ranking>> rankings_;
+	std::map<std::string, std::shared_ptr<const T>> kept_;
 };
+using RankingCache = KeptResults<Ranking>;
 
 } // namespace web

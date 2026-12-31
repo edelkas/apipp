@@ -79,6 +79,8 @@ private:
 	RankingCache rankings_; // computed rankings, kept [web] rankings_refresh seconds
 	// The ranking of `q`: kept, or computed now (and kept).
 	std::shared_ptr<const Ranking> ranking(const RankingQuery& q, double keep);
+	KeptResults<SpreadList> spreads_; // computed spreads, kept as long
+	std::shared_ptr<const SpreadList> spreadList(const SpreadQuery& q, double keep);
 };
 
 // The palette a request's cookie names (index), -1 for none or unknown.

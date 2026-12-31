@@ -970,7 +970,13 @@ void testWeb()
 	CHECK(rankings && rankings->status == 503 && rankings->body.find("The database is not available.") != std::string::npos &&
 		rankings->body.find("<a href=\"/rankings\" class=\"current\">") != std::string::npos &&
 		rankings->body.find("<form id=\"rankings\"") != std::string::npos);
-	// The campaign's lists: no database, 503 with the form; on the bar.
+	// The campaign's lists and the spreads: no database, 503 with the form;
+	// on the bar.
+	auto noSpreads = client.Get("/spreads");
+	CHECK(noSpreads && noSpreads->status == 503 && noSpreads->body.find("<form id=\"spreads\" action=\"/spreads\"") !=
+		std::string::npos);
+	auto badSpreads = client.Get("/spreads/block?rank_min=4&rank_max=2");
+	CHECK(badSpreads && badSpreads->status == 400);
 	for (const char* list : {"/levels", "/episodes", "/stories"}) {
 		auto l = client.Get(list);
 		CHECK(l && l->status == 503 && l->body.find("<form id=\"campaign\" action=\"" + std::string(list) + "\"") !=
@@ -1508,8 +1514,11 @@ void testCampaign()
 {
 	web::CampaignQuery q;
 	std::string error;
-	CHECK(web::parseCampaignQuery({}, scores::Board::Episode, q, error) && q.board == scores::Board::Episode && q.mode < 0 &&
-		q.tab < 0);
+	// No parameters: solo's SI for levels and episodes, every story.
+	CHECK(web::parseCampaignQuery({}, scores::Board::Episode, q, error) && q.board == scores::Board::Episode && q.mode == 0 &&
+		q.tab == 0);
+	CHECK(web::parseCampaignQuery({{"from", "3"}}, scores::Board::Level, q, error) && q.mode == 0 && q.tab == 0);
+	CHECK(web::parseCampaignQuery({}, scores::Board::Story, q, error) && q.mode < 0 && q.tab < 0);
 	CHECK(web::parseCampaignQuery({{"mode", "race"}, {"tab", "6"}}, scores::Board::Level, q, error) && q.mode == 2 && q.tab == 6);
 	CHECK(web::parseCampaignQuery({{"mode", ""}, {"tab", ""}}, scores::Board::Level, q, error) && q.mode < 0 && q.tab < 0);
 	CHECK(!web::parseCampaignQuery({{"mode", "hardcore"}}, scores::Board::Level, q, error) && !error.empty());
@@ -1569,6 +1578,97 @@ void testCampaign()
 	CHECK(html.find(">0 stories</th>") != std::string::npos && html.find("None there.") != std::string::npos);
 	const web::Page wrong = web::campaignPage(site, side, q, "A tab is a number from 0 to 6.", pairs, nullptr, 20);
 	CHECK(wrong.status == 400 && web::renderPage(site, wrong).find("A tab is a number") != std::string::npos);
+}
+
+// The spreads: their parameters, their order, their pages.
+void testSpreads()
+{
+	web::SpreadQuery q;
+	std::string error;
+	using P = std::multimap<std::string, std::string>;
+	// No query's parameter: levels, solo, any tab, 0th to 1st, no ties, largest.
+	CHECK(web::parseSpreadQuery(P{{"from", "200"}}, q, error) && q.board == scores::Board::Level && q.mode == 0 && q.tab < 0 &&
+		q.rankMin == 0 && q.rankMax == 1 && !q.ties && !q.smallest);
+	CHECK(web::spreadQueryString(q) == "type=level&mode=solo&tab=&rank_min=0&rank_max=1&order=largest");
+	CHECK(web::parseSpreadQuery(P{{"type", "story"}, {"mode", ""}, {"tab", "4"}, {"rank_min", "5"}, {"rank_max", "19"},
+		{"ties", "1"}, {"order", "smallest"}}, q, error) && q.board == scores::Board::Story && q.mode < 0 && q.tab == 4 &&
+		q.rankMin == 5 && q.rankMax == 19 && q.ties && q.smallest);
+	CHECK(web::spreadQueryString(q) == "type=story&mode=&tab=4&rank_min=5&rank_max=19&ties=1&order=smallest");
+	CHECK(web::parseSpreadQuery(P{{"rank_min", "3"}}, q, error) && q.rankMin == 3 && q.rankMax == 4 && q.mode < 0);
+	CHECK(!web::parseSpreadQuery(P{{"rank_min", "3"}, {"rank_max", "3"}}, q, error) && !error.empty());
+	CHECK(!web::parseSpreadQuery(P{{"rank_min", "9"}, {"rank_max", "2"}}, q, error));
+	CHECK(!web::parseSpreadQuery(P{{"type", "userlevel"}}, q, error));
+	CHECK(!web::parseSpreadQuery(P{{"type", ""}, {"mode", "hardcore"}}, q, error));
+	CHECK(!web::parseSpreadQuery(P{{"tab", "9"}}, q, error));
+	CHECK(!web::parseSpreadQuery(P{{"rank_max", "-1"}}, q, error));
+	CHECK(!web::parseSpreadQuery(P{{"order", "biggest"}}, q, error));
+
+	// Largest first, equal spreads by board; smallest first.
+	std::vector<web::Spread> s(4);
+	const int spreads[4][3] = {{9, 600, 500}, {2, 700, 650}, {5, 400, 300}, {1, 100, 100}};
+	for (int i = 0; i < 4; i++) {
+		s[i].board = static_cast<uint32_t>(spreads[i][0]);
+		s[i].high = spreads[i][1];
+		s[i].low = spreads[i][2];
+	}
+	web::sortSpreads(s, false);
+	CHECK(s[0].board == 5 && s[1].board == 9 && s[2].board == 2 && s[3].board == 1);
+	web::sortSpreads(s, true);
+	CHECK(s[0].board == 1 && s[1].board == 2 && s[2].board == 5 && s[3].board == 9);
+
+	web::Site site;
+	web::SideData side;
+	web::SpreadList list;
+	list.query = web::SpreadQuery();
+	list.query.tab = 0;
+	list.boards = 3;
+	list.computedAt = 1798755832;
+	list.spreads.resize(2);
+	list.spreads[0].board = 7;
+	list.spreads[0].code = "SI-A-01-02";
+	list.spreads[0].name = "a <b>";
+	list.spreads[0].high = 6927;
+	list.spreads[0].low = 6846;
+	list.spreads[0].highRank = 0;
+	list.spreads[0].lowRank = 1;
+	list.spreads[0].runs = 2;
+	list.spreads[1] = list.spreads[0];
+	list.spreads[1].board = 3;
+	list.spreads[1].low = 6900;
+	const std::map<scores::Board, std::vector<std::pair<int, int>>> pairs = {
+		{scores::Board::Level, {{0, 0}, {1, 0}, {2, 0}}}, {scores::Board::Story, {{0, 0}, {0, 4}}}};
+	const web::Page page = web::spreadsPage(site, side, list.query, "", pairs, &list, 0, 0, 20);
+	const std::string html = web::renderPage(site, page);
+	CHECK(page.status == 200 && html.find("<a href=\"/spreads\" class=\"current\">") != std::string::npos);
+	CHECK(html.find(">Largest 0th to 1st spreads: solo levels in SI: 2 levels (1 with fewer than two runs in the range "
+		"left out) <span class=\"dim\">(as of 22:23 UTC)</span>") != std::string::npos);
+	CHECK(html.find("data-src=\"/spreads/block?type=level&amp;mode=solo&amp;tab=0&amp;rank_min=0&amp;rank_max=1&amp;"
+		"order=largest\" data-total=\"2\"") != std::string::npos);
+	CHECK(html.find("<tr data-rank=\"0\"><td class=\"n\">0</td><td>Solo</td><td>SI</td><td class=\"nowrap\">SI-A-01-02</td>"
+		"<td><a href=\"/level/7\">a &lt;b&gt;</a></td><td class=\"n\" title=\"115.450 (0th) to 114.100 (1st), 2 runs\">1.350"
+		"</td></tr>") != std::string::npos);
+	CHECK(html.find("<tr data-rank=\"1\"><td class=\"n\">1</td>") != std::string::npos);
+	// The form: the type (no any), the type's modes, every type's tabs.
+	CHECK(html.find("<option value=\"level\" selected>levels</option><option value=\"episode\">episodes</option>"
+		"<option value=\"story\">stories</option>") != std::string::npos &&
+		html.find("<option value=\"solo\" selected>solo</option><option value=\"coop\">coop</option>") != std::string::npos &&
+		html.find("&quot;story&quot;:{&quot;any&quot;:[[&quot;0&quot;,&quot;SI&quot;],[&quot;4&quot;,&quot;SU&quot;]],"
+			"&quot;solo&quot;:") != std::string::npos && html.find("&quot;episode&quot;:{&quot;any&quot;:[]}") != std::string::npos);
+	CHECK(html.find("name=\"ties\" value=\"0\" checked>") != std::string::npos &&
+		html.find("name=\"order\" value=\"largest\" checked>") != std::string::npos &&
+		html.find("name=\"rank_max\" min=\"0\" max=\"999999999\" value=\"1\">") != std::string::npos);
+	// Episodes: the code links; a block.
+	list.query.board = scores::Board::Episode;
+	list.query.ties = true;
+	const std::string block = web::spreadsBlock(list, 1, 100);
+	CHECK(block.find("<table data-total=\"2\" data-from=\"1\">") == 0 && block.find("data-rank=\"0\"") == std::string::npos &&
+		block.find("<tr data-rank=\"1\"><td class=\"n\">1</td><td>Solo</td><td>SI</td><td class=\"nowrap\"><a href=\"/episode/3\">"
+		"SI-A-01-02</a></td><td class=\"n\" title=\"115.450 (0th) to 115.000 (1st), 2 runs\">0.450</td></tr>") != std::string::npos);
+	list.spreads.clear();
+	CHECK(web::renderPage(site, web::spreadsPage(site, side, list.query, "", pairs, &list, 0, 0, 20)).find(
+		"No board has two runs there.") != std::string::npos);
+	const web::Page wrong = web::spreadsPage(site, side, list.query, "The order is largest or smallest.", pairs, nullptr, 0, 0, 20);
+	CHECK(wrong.status == 400);
 }
 
 // The rankings: their parameters, their order and ties, their pages.
@@ -2160,6 +2260,7 @@ int main(int argc, char** argv)
 	testScorePage();
 	testRankings();
 	testCampaign();
+	testSpreads();
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures == 0 ? 0 : 1;
 }

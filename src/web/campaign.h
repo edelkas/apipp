@@ -27,7 +27,9 @@ struct CampaignQuery {
 };
 
 // From the page's parameters (mode=solo|coop|race, tab=N; the first value
-// of each); false with `error` for a value that is none.
+// of each; empty: any); false with `error` for a value that is none. With
+// neither parameter, levels and episodes default to solo's SI tab (a light
+// first page), stories to every one.
 bool parseCampaignQuery(const std::map<std::string, std::string>& params, scores::Board board, CampaignQuery& q,
 	std::string& error);
 

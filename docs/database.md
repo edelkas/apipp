@@ -22,7 +22,8 @@ Conventions:
 - `scores` columns are denormalized: the count of non-obsolete scores of
   players not blacklisted, kept up to date ([scores.md](scores.md)).
 
-Schema version 9. Version 8 had no `gold` on the boards tables and had
+Schema version 10. Version 9 had `ranking_tied` (`tied_rank`, board,
+`player_id`) where `ranking_tied_score` is; version 8 had no `gold` on the boards tables and had
 `rank_board` (`rank`, board) where `ranking_rank` is, and no
 `ranking_tied`; version 7 had `player_best` (`player_id`, `obsolete`,
 `rank`) where `player_best_by_board` is; version 6 lacked `rank_board` on the scores tables (the
@@ -208,8 +209,9 @@ player's page: [web.md](web.md#a-players-page); an obsolete run has no rank), `r
 `player_id`, `gold_count`, `score`) for the runs of a range of ranks on
 every board, with what a ranking adds up (the scores function and the
 rankings: [web.md](web.md#the-rankings); only best runs of players not
-blacklisted have a rank), `ranking_tied` (`tied_rank`, board,
-`player_id`) for the same by tied rank. Only `score`, `frame_count`, `gold_count`, `engine`,
+blacklisted have a rank), `ranking_tied_score` (`tied_rank`, board,
+`player_id`, `score`) for the same by tied rank (the rankings and the
+spreads with ties: [web.md](web.md#the-spreads)). Only `score`, `frame_count`, `gold_count`, `engine`,
 `rank`, `tied_rank` and `obsolete` change after a run is added, and
 `og_score` once: a run first seen through `get_replay` has none until a
 board lists it.

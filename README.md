@@ -45,7 +45,8 @@ official server's data. Work in progress. So far:
   paged by replay id); the rankings (players by count in a range of
   ranks, gold, points, average rank or total score, on any modes, types
   and tabs, with ties or not, against the most possible or the
-  community's total); the campaign's levels, episodes and stories by mode
+  community's total); the boards by the spread of their scores between
+  two ranks; the campaign's levels, episodes and stories by mode
   and tab (each one's 0th, scores and gold, sorted by any column); a
   palette per visitor; a frame of tiles around it all. The other functions
   (userlevels, players) come next.
