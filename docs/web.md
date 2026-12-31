@@ -38,7 +38,8 @@ chain, and the key). There is no HTTP-to-HTTPS redirect.
 | `/scores/count?...` | its total: up to 10,001 (`10,000+`), -1 when counting took over 3 s |
 | `/rankings` | the rankings ([below](#the-rankings)); `?from=N`: the ranking at place N |
 | `/rankings/block?...&from=N&count=C` | a block of a ranking, for site.js |
-| `/levels`, `/userlevels`, `/players` | the bar's other functions: not there yet (a message) |
+| `/levels`, `/episodes`, `/stories` | the campaign's lists ([below](#the-campaigns-lists)); `?mode=M&tab=N` |
+| `/userlevels`, `/players` | the bar's other functions: not there yet (a message) |
 | `/search` | the search ([below](#search)) |
 | `/level/N`, `/episode/N`, `/story/N`, `/userlevel/N` | the board's page ([below](#the-boards-pages)); `?from=R`: the leaderboard at rank R |
 | `/level/N/scores?from=R&count=C` (and the others') | a block of the leaderboard, for site.js |
@@ -372,6 +373,33 @@ every board of the scratch database's busiest player (46,891 runs, and a
 200,000-run board) takes 18.7-20.5 s against 17.1-18.2 s with schema 8's
 `rank_board`.
 
+## The campaign's lists
+
+The bar's *levels*, *episodes* and *stories*: every board of the type, by a
+mode and a tab. A form (mode: any or one the type has, `mode=solo`;
+tab: any or one of that mode's, `tab=N`, the game's tab number, the list
+following the mode), then the boards, sorted by a click on any column's
+header and paged in the browser (`[web] search_page` rows a page), by ID
+at first:
+
+| Column | |
+|---|---|
+| ID | the board's id |
+| mode, tab | the board's (the tab by its codes' start: `SI`, `CT`); sorted in the game's order |
+| code | an episode's or story's links to its page |
+| name | levels only, a link to the level's page |
+| 0th | the 0th's score (ngine's), a link to the run's page; *none* without a ranked run |
+| player | the 0th's player, a link to their page |
+| scores | the board's `scores` column (ranked runs: non-obsolete, players not blacklisted) |
+| gold | the board's `gold` column (schema 9; *unknown* without a readable map) |
+
+The header counts the boards and adds up their scores and gold. One query:
+the boards (by mode and tab) joined to their 0th by `board_rank` (board,
+`rank` = 0; with a tie at 0th, rank 0 is the first, as on the leaderboard)
+and its player. Measured on the test database: every level 152 ms (4,690
+rows: 1.7 MB, 186 kB gzipped), solo levels 45 ms, every episode 13 ms,
+every story 4 ms.
+
 ## A run's page
 
 `/score/level/N` (and `episode`, `story`, `userlevel`): the run with
@@ -558,6 +586,17 @@ allowing only the site's own files (no inline scripts or styles), `Referrer-Poli
 `no-cache`; fonts a week, the icon a day. `[web] threads` (8) requests at
 once; idle connections close after 5 s. DEBUG logs every request (method,
 path, status, size, the visitor's address).
+
+## Checked (0.16.0, 2026-12-31)
+
+Ten lists on the test database (every level, solo, coop's CT, race, the
+? tab, every episode, solo S episodes, every story, SU stories, and coop's
+? tab, which has none) against SQL, row by row: id, mode, tab, code, the
+0th's run, score and player, scores, gold. In Chrome: every column sorted
+both ways over all 4,690 levels; the tab list following the mode; a query
+sent and an emptied one; the headers keeping their alignment through the
+sorting (site.js marked the sorted column by replacing a header's
+classes, which dropped the analysis's alignment since 0.14.0).
 
 ## Checked (0.15.0, 2026-12-31)
 

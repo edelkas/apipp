@@ -12,6 +12,7 @@
 
 #include "app/config.h"
 #include "web/boards.h"
+#include "web/campaign.h"
 #include "web/players.h"
 #include "web/rankings.h"
 #include "web/score.h"
@@ -130,6 +131,11 @@ Page scoresPage(const Site& site, const SideData& data, const ScoreQuery& query,
 	const ScoreBlock* block, uint64_t start, int pageSize);
 // A block of it for site.js: <table data-from data-more><tbody>.
 std::string scoresBlock(const ScoreBlock& block, scores::Board board);
+// The bar's levels, episodes and stories: the form (a mode, a tab: those
+// `pairs` has), then the boards (none: the form alone, or the error),
+// sorted and paged in the browser.
+Page campaignPage(const Site& site, const SideData& data, const CampaignQuery& query, const std::string& error,
+	const std::vector<std::pair<int, int>>& pairs, const std::vector<CampaignBoard>* boards, int pageSize);
 // The rankings function: its form, then the ranking (none: the form alone,
 // or the error), the block from place `from` (names: the block's players'),
 // the browser opening it at place `start`.

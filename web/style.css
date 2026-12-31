@@ -206,7 +206,7 @@ table.form input[type=number] {
 /* Search results: the columns' headers sort (site.js). */
 table.analysis td.input { font-weight: bold; }
 table.analysis td.key { text-align: center; opacity: 0.4; }
-table.analysis tr.columns th.n { text-align: right; }
+table.analysis tr.columns th.n, #campaign-list tr.columns th.n { text-align: right; }
 table.analysis tr.columns th.key { text-align: center; }
 table.analysis td.key.on { opacity: 1; }
 table.results tr.columns th {

@@ -203,7 +203,9 @@
 		}
 		function mark() {
 			each(heads, function (th, i) {
-				th.className = i === column ? (descending ? 'desc' : 'asc') : '';
+				// (classList: a header's own classes, its alignment, stay.)
+				th.classList.toggle('asc', i === column && !descending);
+				th.classList.toggle('desc', i === column && descending);
 			});
 		}
 		each(heads, function (th, i) {
@@ -601,7 +603,35 @@
 		show();
 	}
 
+	// The campaign lists' form: the tab list follows the mode; an empty
+	// field is not sent.
+	function setUpCampaignForm() {
+		var mode = document.getElementById('campaign-mode');
+		var tab = document.getElementById('campaign-tab');
+		if (!mode || !tab) {
+			return;
+		}
+		var tabs = JSON.parse(tab.getAttribute('data-tabs'));
+		mode.addEventListener('change', function () {
+			var keep = tab.value;
+			tab.textContent = '';
+			tab.add(new Option('any', ''));
+			each(tabs[mode.value || 'any'] || [], function (t) {
+				tab.add(new Option(t[1], t[0], false, t[0] === keep));
+			});
+		});
+		window.addEventListener('pageshow', function () { // (a page restored by Back)
+			mode.disabled = tab.disabled = false;
+		});
+		document.getElementById('campaign').addEventListener('submit', function () {
+			each([mode, tab], function (f) {
+				f.disabled = f.value === '';
+			});
+		});
+	}
+
 	setUpForm();
+	setUpCampaignForm();
 	each(document.querySelectorAll('table.paged'), setUpResults);
 	setUpBoard(document.getElementById('board'));
 	setUpBoard(document.getElementById('ranking'));

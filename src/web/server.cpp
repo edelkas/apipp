@@ -15,6 +15,7 @@
 #include "levels/map.h"
 #include "levels/replay.h"
 #include "web/boards.h"
+#include "web/campaign.h"
 #include "web/palettes.h"
 #include "web/players.h"
 #include "web/score.h"
@@ -347,7 +348,7 @@ void WebServer::routes()
 	});
 	for (const Function& f : functions()) {
 		const std::string path = f.path;
-		if (path == "/scores" || path == "/rankings") {
+		if (path == "/scores" || path == "/rankings" || path == "/levels" || path == "/episodes" || path == "/stories") {
 			continue; // (below)
 		}
 		s.Get(path, [this, page, path](const httplib::Request& req, httplib::Response& res) {
@@ -634,6 +635,47 @@ void WebServer::routes()
 		}
 		download(res, attractFileName(detail.attractLevel), levels::attractFile(block, detail.attractReplay));
 	});
+	// The campaign's lists: /levels, /episodes, /stories (?mode=M&tab=N).
+	for (scores::Board board : {scores::Board::Level, scores::Board::Episode, scores::Board::Story}) {
+		const std::string path = board == scores::Board::Level ? "/levels" : board == scores::Board::Episode ? "/episodes"
+			: "/stories";
+		s.Get(path, [this, page, board, path](const httplib::Request& req, httplib::Response& res) {
+			const std::shared_ptr<const Look> look = this->look();
+			const Site site = siteFor(req, *look);
+			std::map<std::string, std::string> params; // (the first value of each)
+			for (const auto& [k, v] : req.params) {
+				params.emplace(k, v);
+			}
+			CampaignQuery query;
+			std::string error;
+			const bool valid = parseCampaignQuery(params, board, query, error);
+			if (pool_ == nullptr) {
+				Page p = campaignPage(site, side(), query, "The database is not available.", {}, nullptr, look->web.searchPage);
+				p.status = 503;
+				page(res, site, p);
+				return;
+			}
+			std::vector<std::pair<int, int>> pairs;
+			std::vector<CampaignBoard> boards;
+			try {
+				pool_->run([&](db::Connection& c) {
+					pairs = campaignTabs(c, board);
+					if (valid) {
+						boards = readCampaign(c, query);
+					}
+					return true;
+				});
+			} catch (const db::Error& e) {
+				APIPP_LOG_WARNING("web: %s: %s", path.c_str(), e.what());
+				Page p = campaignPage(site, side(), query, "The database failed (logged). Try again later.", pairs, nullptr,
+					look->web.searchPage);
+				p.status = 503;
+				page(res, site, p);
+				return;
+			}
+			page(res, site, campaignPage(site, side(), query, error, pairs, valid ? &boards : nullptr, look->web.searchPage));
+		});
+	}
 	// The rankings: the form, and the ranking from place `from` (?from=N,
 	// floored to a block); site.js pages it from there.
 	auto names = [](db::Connection& c, const Ranking& r, uint64_t from, uint64_t count) {
