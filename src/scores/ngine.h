@@ -27,6 +27,7 @@ struct SimRun {
 	uint32_t frames = 0;
 	uint32_t gold = 0;
 	std::vector<Split> splits; // episodes and stories
+	int deaths = -1;          // stories: the attempts retried (-1: not given)
 	std::string error;        // why it was not simulated
 };
 

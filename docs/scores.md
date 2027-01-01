@@ -18,7 +18,9 @@ will do later:
 2. **Simulate** with ngine. Every run of the board that has a replay and no
    `engine` goes in one ngine call per 100 runs. The map is the board's
    levels from `map_data`, in order.
-   - **A win** sets `score`, `frame_count`, `gold_count` and `engine`.
+   - **A win** sets `score`, `frame_count`, `gold_count` and `engine`; an
+     episode or story run also `splits` and `part_scores` (a story's
+     `deaths` too: [database.md](database.md)), whatever its end.
    - **A death or an unfinished run** sets `frame_count`, `gold_count` and
      `engine`, and leaves `score` NULL. A replay ngine cannot read or play
      also leaves `score` NULL. `engine` set with `score` NULL means the run
@@ -114,7 +116,7 @@ Not handled yet:
 | Command | |
 |---|---|
 | `scores fetch --board B --id N [--to M] [--no-simulate]` | Fetches boards N to M from the server: the global top 20, the new runs, their replays and players, then simulates and updates each board. |
-| `scores simulate [--board B [--id N]] [--redo]` | Simulates the runs with a replay and no `engine`. `--redo` does every run with a replay (after an ngine update, say). |
+| `scores simulate [--board B [--id N]] [--redo]` | Simulates the runs with a replay and no `engine` (episodes and stories: or no `splits`, as after the upgrade to schema 11: on the test database 18 min for 12,180 episode runs, 24.5 min for 1,309 story runs; the pipeline does the same while idle). `--redo` does every run with a replay (after an ngine update, say). |
 | `scores refresh [--board B [--id N]]` | Recomputes the bests, ranks and counts from the stored scores. |
 | `scores status` | A summary: per board type, the runs, replays, simulated, scored and failed runs, how ngine's scores compare with the server's, obsolete and ranked runs; the unfolded runs, engines, replay sizes, boards, players and seeds; `start`'s cursors and the orphan replays. |
 | `seed scores --fixture FILE` | Adds an archive's runs and replays (docs/fixtures.md). It does not simulate them: `scores simulate` does that afterwards. |

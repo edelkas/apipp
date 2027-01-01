@@ -6,6 +6,7 @@
 // board's score count, and for episode and story runs the level runs they
 // hold (unfolded into level_scores when they beat the player's level best).
 
+#include <climits>
 #include <cstdint>
 #include <optional>
 #include <set>
@@ -45,6 +46,23 @@ inline int64_t serverScore(int score) { return (static_cast<int64_t>(score) * 60
 // and gold, as the game's level clock counts: what an unfolded level run
 // scores.
 int64_t levelScore(uint32_t frames, uint32_t gold);
+
+// Episode and story runs' per-level fields (schema 11, docs/scores.md):
+// `splits`, the clock when each level ended, and `part_scores`, each level's
+// score as a level run with the same play would get it (unfolding's: a
+// story's from its winning attempt), kNoPartScore for a level not won. Both
+// in 60ths, a little-endian int32 per level played (the levels after the
+// one a run ended on have none). "" for a run ngine could not simulate;
+// NULL until simulated with them.
+const int32_t kNoPartScore = INT32_MIN;
+std::string packInts(const std::vector<int32_t>& values);
+// (A trailing part of fewer than 4 bytes is left out.)
+std::vector<int32_t> unpackInts(const std::string& bytes);
+// The splits and part scores of a simulated run.
+void runParts(Board board, const SimRun& run, std::vector<int32_t>& splits, std::vector<int32_t>& partScores);
+// The condition (on alias s) under which a board's runs with a replay are
+// simulated: no engine yet, or (episodes and stories) no splits yet.
+std::string pendingCondition(Board board);
 
 // The id of a level run unfolded from an episode (parentType 1) or story
 // (2) run: above every replay id (docs/scores.md).

@@ -35,6 +35,12 @@ struct ScoreDetail {
 	bool hasReplay = false;    // the run's own replay (an unfolded run: its parent's)
 	std::string replayError;   // it is there and does not read
 	std::vector<ScorePart> parts;
+	// Episodes and stories (schema 11, scores/runs.h): simulated with them
+	// (hasSplits), the clock at each level's end and each level's score as a
+	// level run (kNoPartScore: not won), a level each played. The deaths:
+	// run.deaths.
+	bool hasSplits = false;
+	std::vector<int32_t> splits, partScores;
 	// The level replay an attract file is made of (serialized; "" none): a
 	// level or userlevel run's, or an unfolded run's from an episode.
 	std::string attractReplay;

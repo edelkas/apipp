@@ -71,7 +71,9 @@ bool readScoreDetail(db::Connection& c, scores::Board board, uint64_t id, ScoreD
 		(unfolded ? "s.parent_type, s.parent_id" : "NULL, NULL") +
 		", s.player_id, p.name, s.score, s.og_score, s.frame_count, s.gold_count, s.engine,"
 		" DATE_FORMAT(s.timestamp, '%Y-%m-%d %H:%i'), s." + b.column + ", s.obsolete, bl.player_id IS NOT NULL, b.mode, " +
-		(board == scores::Board::Userlevel ? "''" : "b.code") + ", " + (named ? "b.name" : "''") + " FROM " + b.scores +
+		(board == scores::Board::Userlevel ? "''" : "b.code") + ", " + (named ? "b.name" : "''") + ", " +
+		(board == scores::Board::Episode || board == scores::Board::Story ? "s.splits, s.part_scores" : "NULL, NULL") + ", " +
+		(board == scores::Board::Story ? "s.deaths" : "NULL") + " FROM " + b.scores +
 		" s JOIN " + b.boards + " b ON b.id = s." + b.column +
 		" LEFT JOIN players p ON p.id = s.player_id LEFT JOIN blacklist bl ON bl.player_id = s.player_id WHERE s.id = " +
 		std::to_string(id);
@@ -101,6 +103,14 @@ bool readScoreDetail(db::Connection& c, scores::Board board, uint64_t id, ScoreD
 	out.mode = static_cast<int>(number(r[16]));
 	run.code = r[17].value_or("");
 	out.name = r[18].value_or("");
+	out.hasSplits = r[19].has_value() && r[20].has_value();
+	if (out.hasSplits) {
+		out.splits = scores::unpackInts(*r[19]);
+		out.partScores = scores::unpackInts(*r[20]);
+	}
+	if (r[21]) {
+		run.deaths = static_cast<unsigned>(number(r[21]));
+	}
 
 	// The replay: the run's, or (an unfolded run) the level's part of its
 	// parent's.

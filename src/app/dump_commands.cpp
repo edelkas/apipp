@@ -372,7 +372,7 @@ public:
 		for (scores::Board board : scores::kSimulationOrder) {
 			const scores::BoardInfo& b = scores::boardInfo(board);
 			pending += std::stoull(c_.scalar(std::string("SELECT COUNT(*) FROM ") + b.replays + " r JOIN " + b.scores +
-				" s ON s.id = r.id WHERE s.engine IS NULL"));
+				" s ON s.id = r.id WHERE " + scores::pendingCondition(board)));
 		}
 		return pending;
 	}

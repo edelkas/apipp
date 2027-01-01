@@ -76,7 +76,7 @@ std::vector<CampaignBoard> readCampaign(db::Connection& c, const CampaignQuery& 
 	// primary key (the ranking's own order: rank 0 is the first of a tie).
 	const bool level = q.board == scores::Board::Level;
 	const std::string sql = std::string("SELECT b.id, b.mode, b.tab, b.code, ") + (level ? "b.name" : "''") +
-		", b.scores, b.gold, s.id, s.score, s.player_id, p.name FROM " + b.boards + " b LEFT JOIN " + b.scores +
+		", b.scores, b.gold, s.id, s.score, s.player_id, p.name, " + (q.board == scores::Board::Story ? "s.deaths" : "NULL") + " FROM " + b.boards + " b LEFT JOIN " + b.scores +
 		" s ON s." + b.column + " = b.id AND s.`rank` = 0 LEFT JOIN players p ON p.id = s.player_id" +
 		(where.empty() ? "" : " WHERE " + where) + " ORDER BY b.id";
 	std::vector<CampaignBoard> out;
@@ -97,6 +97,9 @@ std::vector<CampaignBoard> readCampaign(db::Connection& c, const CampaignQuery& 
 			z.score = std::stoi(*r[8]);
 			z.playerId = static_cast<uint32_t>(number(r[9]));
 			z.player = r[10];
+			if (r[11]) {
+				z.deaths = static_cast<unsigned>(number(r[11]));
+			}
 			board.zeroth = z;
 		}
 		out.push_back(std::move(board));

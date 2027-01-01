@@ -38,6 +38,7 @@ struct CampaignZeroth {
 	int score = 0;                      // ngine's, in 60ths
 	uint32_t playerId = 0;
 	std::optional<std::string> player;  // the name (none while unknown)
+	std::optional<unsigned> deaths;     // stories: its deaths (none until simulated with them)
 };
 
 struct CampaignBoard {

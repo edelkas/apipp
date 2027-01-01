@@ -67,6 +67,7 @@ struct BoardRun {
 	std::optional<int> score;         // ngine's, in 60ths
 	std::optional<int> ogScore;       // the server's, in 60ths
 	std::optional<unsigned> frames, gold;
+	std::optional<unsigned> deaths;   // stories: the attempts retried (none until simulated with them)
 	std::optional<std::string> engine; // "ngine 0.6.0 2026-x86"
 	std::string time;                 // archived, "2026-12-30 14:05" (UTC)
 	// The scores function's (scorelist.h): the board, and why a run has no rank.

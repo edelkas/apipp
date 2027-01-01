@@ -293,7 +293,7 @@ int simulateScores(const Config& config, const std::string& boardName, int64_t o
 			}
 			const BoardInfo& b = scores::boardInfo(board);
 			std::string sql = std::string("SELECT DISTINCT s.") + b.column + " FROM " + b.scores + " s JOIN " + b.replays +
-				" r ON r.id = s.id WHERE " + (redo ? "TRUE" : "s.engine IS NULL");
+				" r ON r.id = s.id WHERE " + (redo ? std::string("TRUE") : scores::pendingCondition(board));
 			if (onlyId >= 0) {
 				sql += " AND s." + std::string(b.column) + " = " + std::to_string(onlyId);
 			}

@@ -440,8 +440,9 @@ struct Pipeline::Impl {
 		tasks.push_back({Task::Replays, 0});
 	}
 
-	// The boards with runs that have a replay and no engine: simulated when
-	// the queue is empty.
+	// The boards with runs that have a replay and no engine (or, episodes and
+	// stories, no splits: scores::pendingCondition): simulated when the
+	// queue is empty.
 	void findLeftover()
 	{
 		leftover.clear();
@@ -449,7 +450,7 @@ struct Pipeline::Impl {
 		for (Board board : scores::kSimulationOrder) {
 			const BoardInfo& b = scores::boardInfo(board);
 			for (const db::Row& row : pc.query(std::string("SELECT s.") + b.column + ", COUNT(*) FROM " + b.replays + " r JOIN " +
-					b.scores + " s ON s.id = r.id WHERE s.engine IS NULL GROUP BY s." + b.column + " ORDER BY 1")) {
+					b.scores + " s ON s.id = r.id WHERE " + scores::pendingCondition(board) + " GROUP BY s." + b.column + " ORDER BY 1")) {
 				leftover.emplace_back(board, static_cast<uint32_t>(std::stoul(*row[0])));
 				leftoverRuns += std::stoull(*row[1]);
 			}

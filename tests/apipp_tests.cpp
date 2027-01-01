@@ -1494,8 +1494,38 @@ void testScorePage()
 		e.parts.push_back(p);
 	}
 	html = web::renderPage(site, web::scorePage(site, side, e, 20));
-	CHECK(html.find(">Episode run 88: C-A-00</th>") != std::string::npos && html.find("Coop") != std::string::npos &&
-		html.find("/attract") == std::string::npos && html.find("/score/episode/88/replay") != std::string::npos);
+	// An episode run: no mode row, one score row; not simulated with
+	// splits yet.
+	CHECK(html.find(">Episode run 88: C-A-00</th>") != std::string::npos && html.find(">mode</td>") == std::string::npos &&
+		html.find("/attract") == std::string::npos && html.find("/score/episode/88/replay") != std::string::npos &&
+		html.find(">server's score</td>") == std::string::npos && html.find(">deaths</td>") == std::string::npos);
+	CHECK(html.find("<td class=\"label\">level scores</td><td><span class=\"dim\">not known yet: the run is simulated again for "
+		"them</span></td>") != std::string::npos);
+	{
+		web::ScoreDetail f = e;
+		f.run.score = 30000;
+		f.run.ogScore = 30001;
+		f.run.engine = "ngine 1.0 x";
+		f.hasSplits = true;
+		f.splits = {7000, 12000, 15000, 20000, 30000};
+		f.partScores = {6000, 10400, scores::kNoPartScore, 10400, 15400};
+		const std::string fh = web::renderPage(site, web::scorePage(site, side, f, 20));
+		CHECK(fh.find("<td class=\"label\">score</td><td>500.000 <span class=\"dim\">by ngine 1.0, model x</span> <span class=\"dim\">"
+			"&middot; the server's:</span> 500.017</td>") != std::string::npos);
+		CHECK(fh.find("<td class=\"label\">level scores</td><td><span class=\"splits\"><span title=\"C-A-00-00\">100.000</span> "
+			"<span title=\"C-A-00-01\">173.333</span> <span title=\"C-A-00-02\"><span class=\"dim\">-</span></span> ") !=
+			std::string::npos && fh.find("<td class=\"label\">splits</td><td><span class=\"splits\"><span title=\"C-A-00-00\">"
+			"116.667</span> ") != std::string::npos && fh.find("<span title=\"C-A-00-04\">500.000</span></span></td>") !=
+			std::string::npos);
+		f.board = scores::Board::Story;
+		f.run.deaths = 3;
+		CHECK(web::renderPage(site, web::scorePage(site, side, f, 20)).find("<td class=\"label\">deaths</td><td>3</td>") !=
+			std::string::npos);
+		f.splits.clear();
+		f.partScores.clear();
+		CHECK(web::renderPage(site, web::scorePage(site, side, f, 20)).find("<td class=\"label\">splits</td><td><span "
+			"class=\"dim\">none: the simulation failed</span></td>") != std::string::npos);
+	}
 	CHECK(html.find("Replay analysis: 15 runs of inputs over 15 frames (5 levels; frames count from 1 in each)") != std::string::npos &&
 		html.find("<th data-sort=\"num\">level</th><th class=\"n\" data-sort=\"num\">player</th><th class=\"n\" data-sort=\"num\">"
 			"start</th>") !=
@@ -1556,7 +1586,7 @@ void testCampaign()
 	boards[0].name = "a <level>";
 	boards[0].scores = 1234;
 	boards[0].gold = 17;
-	boards[0].zeroth = web::CampaignZeroth{5953467, 6927, 42, std::string("p<1>")};
+	boards[0].zeroth = web::CampaignZeroth{5953467, 6927, 42, std::string("p<1>"), std::nullopt};
 	boards[1].id = 12000;
 	boards[1].mode = 2;
 	boards[1].tab = 6;
@@ -1592,18 +1622,20 @@ void testCampaign()
 	boards[0].zeroth.reset();
 	html = web::renderPage(site, web::campaignPage(site, side, q, "", pairs, &boards, 20));
 	CHECK(html.find("<td class=\"nowrap\"><a href=\"/story/3\">SI-00</a></td><td class=\"n\" data-v=\"-1\"><span class=\"dim\">"
-		"none</span></td><td class=\"n\" data-v=\"-999999999\"><span class=\"dim\">none</span></td><td data-v=\"\">") !=
-		std::string::npos && html.find("<th class=\"n\" data-sort=\"num\">0th</th><th class=\"n\" data-sort=\"num\">"
-		"cleanliness</th><th>player</th>") != std::string::npos);
-	boards[0].zeroth = web::CampaignZeroth{77, 90000, 5, std::nullopt};
+		"none</span></td><td class=\"n\" data-v=\"-999999999\"><span class=\"dim\">none</span></td><td class=\"n\" "
+		"data-v=\"-1\"><span class=\"dim\">none</span></td><td data-v=\"\">") != std::string::npos &&
+		html.find("<th class=\"n\" data-sort=\"num\">0th</th><th class=\"n\" data-sort=\"num\">cleanliness</th>"
+		"<th class=\"n\" data-sort=\"num\">deaths</th><th>player</th>") != std::string::npos);
+	boards[0].zeroth = web::CampaignZeroth{77, 90000, 5, std::nullopt, 4u};
 	boards[0].cleanliness = 1234;
 	html = web::renderPage(site, web::campaignPage(site, side, q, "", pairs, &boards, 20));
-	CHECK(html.find("<a href=\"/score/story/77\">1500.000</a></td><td class=\"n\" data-v=\"1234\">20.567</td><td>"
-		"<a href=\"/player/5\">") != std::string::npos);
+	CHECK(html.find("<a href=\"/score/story/77\">1500.000</a></td><td class=\"n\" data-v=\"1234\">20.567</td>"
+		"<td class=\"n\" data-v=\"4\">4</td><td><a href=\"/player/5\">") != std::string::npos);
 	boards[0].cleanliness.reset();
+	boards[0].zeroth->deaths.reset();
 	html = web::renderPage(site, web::campaignPage(site, side, q, "", pairs, &boards, 20));
-	CHECK(html.find("1500.000</a></td><td class=\"n\" data-v=\"-999999999\"><span class=\"dim\">unknown</span></td>") !=
-		std::string::npos);
+	CHECK(html.find("1500.000</a></td><td class=\"n\" data-v=\"-999999999\"><span class=\"dim\">unknown</span></td>"
+		"<td class=\"n\" data-v=\"-1\"><span class=\"dim\">unknown</span></td>") != std::string::npos);
 	boards[0].zeroth.reset();
 	html = web::renderPage(site, web::campaignPage(site, side, q, "", pairs, &boards, 20));
 	CHECK(html.find("<td class=\"nowrap\"><a href=\"/story/3\">SI-00</a></td><td class=\"n\" data-v=\"-1\">") !=
@@ -1709,6 +1741,53 @@ void testSpreads()
 }
 
 // The rankings: their parameters, their order and ties, their pages.
+// Episode and story runs' packed splits and level scores.
+void testSplits()
+{
+	const std::vector<int32_t> v = {0, 1, -1, 5400, scores::kNoPartScore, 2147483647};
+	const std::string packed = scores::packInts(v);
+	CHECK(packed.size() == 24 && packed.substr(12, 4) == std::string("\x18\x15\0\0", 4) && scores::unpackInts(packed) == v);
+	CHECK(scores::unpackInts("").empty() && scores::unpackInts(std::string("\1\0\0\0\2", 5)) == std::vector<int32_t>{1});
+	// From ngine's splits: played levels only; a story's level score from
+	// its winning attempt.
+	scores::SimRun run;
+	run.splits.resize(5);
+	const char* const status[5] = {"Win", "Win", "Death", "Unplayed", "Unplayed"};
+	for (int i = 0; i < 5; i++) {
+		run.splits[i].status = status[i];
+		run.splits[i].score = 80.0 + i;
+		run.splits[i].frames = 600;
+		run.splits[i].attemptFrames = 100;
+		run.splits[i].gold = 2;
+	}
+	std::vector<int32_t> splits, parts;
+	scores::runParts(scores::Board::Episode, run, splits, parts);
+	CHECK((splits == std::vector<int32_t>{4800, 4860, 4920}) && (parts == std::vector<int32_t>{5041, 5041, scores::kNoPartScore}));
+	scores::runParts(scores::Board::Story, run, splits, parts);
+	CHECK(splits.size() == 3 && (parts == std::vector<int32_t>{5541, 5541, scores::kNoPartScore}));
+	CHECK(scores::pendingCondition(scores::Board::Story) == "(s.engine IS NULL OR s.splits IS NULL)" &&
+		scores::pendingCondition(scores::Board::Level) == "s.engine IS NULL");
+
+	web::BoardSummary s;
+	s.board = scores::Board::Story;
+	s.ranked = 1;
+	std::vector<web::BoardRun> runs(1);
+	runs[0].rank = 0;
+	runs[0].id = 9;
+	runs[0].score = 6000;
+	runs[0].frames = 10;
+	runs[0].gold = 3;
+	runs[0].deaths = 7;
+	web::Site site;
+	web::SideData side;
+	const std::string html = web::renderPage(site, web::boardPage(site, side, s, runs, 0, 0, 20));
+	CHECK(html.find("<th>gold</th><th>deaths</th><th>date</th>") != std::string::npos &&
+		html.find("<td class=\"n\">3</td><td class=\"n\">7</td>") != std::string::npos &&
+		html.find("<th colspan=\"8\">") != std::string::npos);
+	s.board = scores::Board::Episode;
+	CHECK(web::renderPage(site, web::boardPage(site, side, s, runs, 0, 0, 20)).find("<th>deaths</th>") == std::string::npos);
+}
+
 // get_scores bodies the game's JSON reader rejects (a name ending in a
 // backslash or a quote), read as its callback would have.
 void testScoresBody()
@@ -2340,6 +2419,7 @@ int main(int argc, char** argv)
 	testScorePage();
 	testRankings();
 	testScoresBody();
+	testSplits();
 	testCampaign();
 	testSpreads();
 	std::printf("%d checks, %d failed\n", checks, failures);

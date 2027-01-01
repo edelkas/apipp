@@ -584,7 +584,7 @@ std::string rankCell(const BoardRun& r)
 
 // A run's cells after its rank: replay, the board's code (`withCode`),
 // player, score (a link to the run's page), frames, gold, date.
-std::string runCells(const BoardRun& r, scores::Board board, bool withCode)
+std::string runCells(const BoardRun& r, scores::Board board, bool withCode, bool deaths = false)
 {
 	std::string html;
 	if (r.parentType == 1 || r.parentType == 2) {
@@ -619,6 +619,9 @@ std::string runCells(const BoardRun& r, scores::Board board, bool withCode)
 		(differs ? "*" : "") + "</a></td>";
 	html += "<td class=\"n\">" + (r.frames ? std::to_string(*r.frames) : std::string()) + "</td>";
 	html += "<td class=\"n\">" + (r.gold ? std::to_string(*r.gold) : std::string()) + "</td>";
+	if (deaths) {
+		html += "<td class=\"n\">" + (r.deaths ? std::to_string(*r.deaths) : std::string()) + "</td>";
+	}
 	html += dateCell(r.time);
 	return html;
 }
@@ -626,7 +629,9 @@ std::string runCells(const BoardRun& r, scores::Board board, bool withCode)
 // One run of a leaderboard: rank, replay, player, score, frames, gold, date.
 std::string boardRow(const BoardRun& r, scores::Board board)
 {
-	return "<tr data-rank=\"" + std::to_string(r.rank) + "\">" + rankCell(r) + runCells(r, board, false) + "</tr>\n";
+	// (Stories: their deaths too.)
+	return "<tr data-rank=\"" + std::to_string(r.rank) + "\">" + rankCell(r) +
+		runCells(r, board, false, board == scores::Board::Story) + "</tr>\n";
 }
 
 // Why a run has no rank ("" when it has one).
@@ -749,15 +754,18 @@ Box leaderboardBox(const BoardSummary& s, const std::vector<BoardRun>& runs, uin
 		"<span>" + (runs.empty() ? std::string("none") : app::thousandsOf(from + 1) + "-" + app::thousandsOf(from + runs.size()) +
 			" of " + app::thousandsOf(n)) + "</span> " +
 		at(from + kBoardBlock, "next", from + kBoardBlock < n) + at(last, "last", from < last);
+	const bool story = s.board == scores::Board::Story;
+	const std::string columns = story ? "8" : "7";
 	Box b;
 	b.own = true;
 	b.id = "board";
 	b.cls = "results board";
-	b.rows = "<thead>\n<tr><th colspan=\"7\">" + escape(title) + "</th></tr>\n<tr class=\"columns\" data-src=\"" + self +
-		"/scores\" data-total=\"" + std::to_string(n) + "\" data-from=\"" + std::to_string(from) + "\" data-start=\"" +
+	b.rows = "<thead>\n<tr><th colspan=\"" + columns + "\">" + escape(title) + "</th></tr>\n<tr class=\"columns\" data-src=\"" +
+		self + "/scores\" data-total=\"" + std::to_string(n) + "\" data-from=\"" + std::to_string(from) + "\" data-start=\"" +
 		std::to_string(start) + "\" data-block=\"" + std::to_string(kBoardBlock) + "\" data-page=\"" +
-		std::to_string(pageSize) + "\"><th>rank</th><th>replay</th><th>player</th><th>score</th><th>frames</th><th>gold</th>"
-		"<th>date</th></tr>\n</thead>\n<tbody>\n" + body + "</tbody>\n<tfoot><tr><td colspan=\"7\" class=\"bar pager\">" +
+		std::to_string(pageSize) + "\"><th>rank</th><th>replay</th><th>player</th><th>score</th><th>frames</th><th>gold</th>" +
+		(story ? "<th>deaths</th>" : "") + "<th>date</th></tr>\n</thead>\n<tbody>\n" + body +
+		"</tbody>\n<tfoot><tr><td colspan=\"" + columns + "\" class=\"bar pager\">" +
 		pager + "</td></tr></tfoot>\n";
 	return b;
 }
@@ -829,7 +837,12 @@ Box scoreSummaryBox(const ScoreDetail& d)
 		: " " + escape(d.name));
 	rows += "<tr><td class=\"label\">" + std::string(scores::boardInfo(d.board).name) + "</td><td>" +
 		link(boardPath(d.board), r.boardId, boardName) + "</td></tr>\n";
-	rows += field("mode", d.mode >= 0 && d.mode < 3 ? kModeTitles[d.mode] : "?");
+	// Episodes and stories: no mode (the code has it), one score row, and
+	// the levels' scores and splits.
+	const bool parts = d.board == scores::Board::Episode || d.board == scores::Board::Story;
+	if (!parts) {
+		rows += field("mode", d.mode >= 0 && d.mode < 3 ? kModeTitles[d.mode] : "?");
+	}
 	if (part) {
 		const scores::Board parent = r.parentType == 1 ? scores::Board::Episode : scores::Board::Story;
 		rows += field("part of", "<a href=\"" + scorePath(parent, r.parentId) + "\">" + kParentNames[r.parentType] + " run " +
@@ -841,11 +854,37 @@ Box scoreSummaryBox(const ScoreDetail& d)
 	const std::string why = unrankedWhy(r);
 	rows += field("rank", why.empty() ? ordinal(r.rank) + (r.tiedRank != r.rank ? " <span class=\"dim\">(tied: the same score"
 		" as the " + ordinal(r.tiedRank) + ")</span>" : std::string()) : "<span class=\"dim\">none: " + escape(why) + "</span>");
-	rows += field("score", r.score ? scoreText(*r.score) + " <span class=\"dim\">by " + escape(r.engine ? engineText(*r.engine)
-		: std::string("ngine")) + "</span>" : std::string("<span class=\"dim\">none: ") + (r.engine ? "the simulation failed"
-		: "not simulated") + "</span>");
-	rows += field("server's score", r.ogScore ? scoreText(*r.ogScore) : std::string("<span class=\"dim\">none") +
-		(part ? " (an unfolded run)" : "") + "</span>");
+	const std::string ngineScore = r.score ? scoreText(*r.score) + " <span class=\"dim\">by " + escape(r.engine ?
+		engineText(*r.engine) : std::string("ngine")) + "</span>" : std::string("<span class=\"dim\">none: ") + (r.engine ?
+		"the simulation failed" : "not simulated") + "</span>";
+	const std::string serverScore = r.ogScore ? scoreText(*r.ogScore) : std::string("<span class=\"dim\">none") +
+		(part ? " (an unfolded run)" : "") + "</span>";
+	if (parts) {
+		rows += field("score", ngineScore + " <span class=\"dim\">&middot; the server's:</span> " + serverScore);
+		// A value a level, on one line: its code on hover; "-" for a level
+		// not won.
+		auto line = [&d](const std::vector<int32_t>& values) {
+			std::string html;
+			for (size_t i = 0; i < values.size(); i++) {
+				const std::string code = i < d.parts.size() ? d.parts[i].code : std::string();
+				html += std::string(i == 0 ? "" : " ") + "<span" + (code.empty() ? std::string() : " title=\"" + escape(code) + "\"") +
+					">" + (values[i] == scores::kNoPartScore ? std::string("<span class=\"dim\">-</span>") : scoreText(values[i])) +
+					"</span>";
+			}
+			return html;
+		};
+		const std::string missing = !d.hasSplits ? "<span class=\"dim\">not known yet: the run is simulated again for them</span>"
+			: "<span class=\"dim\">none: the simulation failed</span>";
+		const bool known = d.hasSplits && !d.splits.empty();
+		rows += field("level scores", known ? "<span class=\"splits\">" + line(d.partScores) + "</span>" : missing);
+		rows += field("splits", known ? "<span class=\"splits\">" + line(d.splits) + "</span>" : missing);
+		if (d.board == scores::Board::Story) {
+			rows += field("deaths", r.deaths ? std::to_string(*r.deaths) : missing);
+		}
+	} else {
+		rows += field("score", ngineScore);
+		rows += field("server's score", serverScore);
+	}
 	rows += field("frames", r.frames ? std::to_string(*r.frames) : std::string("<span class=\"dim\">unknown</span>"));
 	rows += field("gold", r.gold ? std::to_string(*r.gold) : std::string("<span class=\"dim\">unknown</span>"));
 	rows += field("archived", escape(r.time) + " UTC");
@@ -1305,12 +1344,15 @@ Box campaignListBox(const CampaignQuery& q, const std::vector<CampaignBoard>& bo
 		const std::string clean = level ? std::string() : b.cleanliness ? "<td class=\"n\" data-v=\"" +
 			std::to_string(*b.cleanliness) + "\">" + scoreText(*b.cleanliness) + "</td>" : "<td class=\"n\" data-v=\"-999999999\">"
 			"<span class=\"dim\">" + std::string(b.zeroth ? "unknown" : "none") + "</span></td>";
+		const std::string deaths = q.board != scores::Board::Story ? std::string() : b.zeroth && b.zeroth->deaths ?
+			"<td class=\"n\" data-v=\"" + std::to_string(*b.zeroth->deaths) + "\">" + std::to_string(*b.zeroth->deaths) + "</td>" :
+			"<td class=\"n\" data-v=\"-1\"><span class=\"dim\">" + std::string(b.zeroth ? "unknown" : "none") + "</span></td>";
 		if (b.zeroth) {
 			body += "<td class=\"n\" data-v=\"" + std::to_string(b.zeroth->score) + "\"><a href=\"" +
-				scorePath(q.board, b.zeroth->runId) + "\">" + scoreText(b.zeroth->score) + "</a></td>" + clean + "<td>" +
+				scorePath(q.board, b.zeroth->runId) + "\">" + scoreText(b.zeroth->score) + "</a></td>" + clean + deaths + "<td>" +
 				playerLink(b.zeroth->playerId, b.zeroth->player) + "</td>";
 		} else {
-			body += "<td class=\"n\" data-v=\"-1\">" + none + "</td>" + clean + "<td data-v=\"\">" + none + "</td>";
+			body += "<td class=\"n\" data-v=\"-1\">" + none + "</td>" + clean + deaths + "<td data-v=\"\">" + none + "</td>";
 		}
 		body += numberCell(b.scores) + (b.gold ? numberCell(*b.gold) : "<td class=\"n\" data-v=\"-1\"><span class=\"dim\">"
 			"unknown</span></td>") + "</tr>\n";
@@ -1318,9 +1360,10 @@ Box campaignListBox(const CampaignQuery& q, const std::vector<CampaignBoard>& bo
 	// (Numbers' headers at the right, as their cells.)
 	const std::string heads = head("ID", true, "n") + head("mode", true) + head("tab", true) + head("code", false) +
 		(level ? head("name", false) : std::string()) + head("0th", true, "n") +
-		(level ? std::string() : head("cleanliness", true, "n")) + head("player", false) +
+		(level ? std::string() : head("cleanliness", true, "n")) +
+		(q.board == scores::Board::Story ? head("deaths", true, "n") : std::string()) + head("player", false) +
 		head("scores", true, "n") + head("gold", true, "n");
-	const int columns = 9; // (levels: a name; the others: a cleanliness)
+	const int columns = q.board == scores::Board::Story ? 10 : 9; // (levels: a name; the others: a cleanliness; stories: deaths)
 	std::string title = app::thousandsOf(boards.size()) + " " + (boards.size() == 1 ? (level ? std::string("level")
 		: q.board == scores::Board::Episode ? std::string("episode") : std::string("story")) :
 		std::string(kCampaignPlurals[static_cast<int>(q.board)]));

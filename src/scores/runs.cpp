@@ -36,6 +36,18 @@ std::string idList(const T& ids)
 
 std::string orNull(const std::optional<int64_t>& v) { return v ? std::to_string(*v) : std::string("NULL"); }
 
+// Bytes as an SQL literal: X'0a1b...' (X'' for none).
+std::string hexLiteral(const std::string& bytes)
+{
+	static const char* const digits = "0123456789abcdef";
+	std::string out = "X'";
+	for (unsigned char c : bytes) {
+		out += digits[c >> 4];
+		out += digits[c & 15];
+	}
+	return out + "'";
+}
+
 bool inflate(const std::string& z, std::string& out)
 {
 	out.assign(1 << 20, '\0'); // a level block is at most 0x4c6 + 5 * 0xffff bytes
@@ -80,6 +92,51 @@ int64_t levelScore(uint32_t frames, uint32_t gold)
 {
 	// 90 s, 1/60 s a tick but the winning one, 2 s a gold piece.
 	return 5400 - (static_cast<int64_t>(frames) - 1) + 120 * static_cast<int64_t>(gold);
+}
+
+std::string packInts(const std::vector<int32_t>& values)
+{
+	std::string out;
+	for (int32_t v : values) {
+		const uint32_t u = static_cast<uint32_t>(v);
+		for (int i = 0; i < 4; i++) {
+			out.push_back(static_cast<char>((u >> (8 * i)) & 0xff));
+		}
+	}
+	return out;
+}
+
+std::vector<int32_t> unpackInts(const std::string& bytes)
+{
+	std::vector<int32_t> out;
+	for (size_t i = 0; i + 4 <= bytes.size(); i += 4) {
+		uint32_t u = 0;
+		for (int k = 0; k < 4; k++) {
+			u |= static_cast<uint32_t>(static_cast<unsigned char>(bytes[i + k])) << (8 * k);
+		}
+		out.push_back(static_cast<int32_t>(u));
+	}
+	return out;
+}
+
+void runParts(Board board, const SimRun& run, std::vector<int32_t>& splits, std::vector<int32_t>& partScores)
+{
+	splits.clear();
+	partScores.clear();
+	for (const Split& s : run.splits) {
+		if (s.status == "Unplayed") {
+			break;
+		}
+		splits.push_back(static_cast<int32_t>(toSixtieths(s.score)));
+		// As unfolding scores it: a story's level from its winning attempt.
+		partScores.push_back(s.status == "Win" ? static_cast<int32_t>(levelScore(board == Board::Story ? s.attemptFrames
+			: s.frames, s.gold)) : kNoPartScore);
+	}
+}
+
+std::string pendingCondition(Board board)
+{
+	return board == Board::Episode || board == Board::Story ? "(s.engine IS NULL OR s.splits IS NULL)" : "s.engine IS NULL";
 }
 
 uint64_t unfoldedId(int parentType, uint32_t parentId, int levelIndex)
@@ -234,9 +291,22 @@ bool Keeper::simulateBoard(Board board, uint32_t boardId, const std::vector<uint
 		const SimRun& s = r.result;
 		const bool win = s.simulated && s.status == "Win" && s.hasScore;
 		const std::optional<int64_t> score = win ? std::optional<int64_t>(toSixtieths(s.score)) : std::nullopt;
+		// Episodes and stories: the levels' splits and scores (and a story's
+		// deaths); "" when not simulated, so that the run is not pending.
+		std::string parts;
+		if (board == Board::Episode || board == Board::Story) {
+			std::vector<int32_t> splits, partScores;
+			if (s.simulated) {
+				runParts(board, s, splits, partScores);
+			}
+			parts = ", splits = " + hexLiteral(packInts(splits)) + ", part_scores = " + hexLiteral(packInts(partScores));
+			if (board == Board::Story) {
+				parts += ", deaths = " + (s.simulated && s.deaths >= 0 ? std::to_string(s.deaths) : std::string("NULL"));
+			}
+		}
 		c_.exec(std::string("UPDATE ") + b.scores + " SET score = " + orNull(score) + ", frame_count = " +
 			(s.simulated ? std::to_string(s.frames) : "NULL") + ", gold_count = " +
-			(s.simulated ? std::to_string(s.gold) : "NULL") + ", engine = " + c_.quote(engine) + " WHERE id = " +
+			(s.simulated ? std::to_string(s.gold) : "NULL") + ", engine = " + c_.quote(engine) + parts + " WHERE id = " +
 			std::to_string(r.id));
 		stats.simulated++;
 		if (win) {
@@ -361,7 +431,7 @@ std::vector<uint64_t> Keeper::pendingRuns(Board board, uint32_t boardId)
 	const BoardInfo& b = boardInfo(board);
 	std::vector<uint64_t> ids;
 	for (const db::Row& row : c_.query(std::string("SELECT s.id FROM ") + b.scores + " s JOIN " + b.replays +
-			" r ON r.id = s.id WHERE s." + b.column + " = " + std::to_string(boardId) + " AND s.engine IS NULL")) {
+			" r ON r.id = s.id WHERE s." + b.column + " = " + std::to_string(boardId) + " AND " + pendingCondition(board))) {
 		ids.push_back(std::stoull(*row[0]));
 	}
 	return ids;

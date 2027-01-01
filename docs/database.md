@@ -22,7 +22,8 @@ Conventions:
 - `scores` columns are denormalized: the count of non-obsolete scores of
   players not blacklisted, kept up to date ([scores.md](scores.md)).
 
-Schema version 10. Version 9 had `ranking_tied` (`tied_rank`, board,
+Schema version 11. Version 10 had no `splits`, `part_scores` (episode and
+story runs) or `deaths` (story runs); version 9 had `ranking_tied` (`tied_rank`, board,
 `player_id`) where `ranking_tied_score` is; version 8 had no `gold` on the boards tables and had
 `rank_board` (`rank`, board) where `ranking_rank` is, and no
 `ranking_tied`; version 7 had `player_best` (`player_id`, `obsolete`,
@@ -200,6 +201,9 @@ One row per run ever seen on a board, kept when the player improves
 | `timestamp` | DATETIME | when the run was added |
 | `parent_type` | TINYINT UNSIGNED NULL | `level_scores` only: 1 episode, 2 story, for a run unfolded from one |
 | `parent_id` | INT UNSIGNED NULL | `level_scores` only: that run's replay id |
+| `splits` | VARBINARY(20) / (100) NULL | `episode_scores` and `story_scores` only (schema 11): the clock when each level ended, in 60ths, a little-endian int32 per level played (the levels after the one a run ended on have none; a story's includes the level's gold, added when it is won). Empty for a run ngine could not simulate; NULL until simulated with them |
+| `part_scores` | VARBINARY(20) / (100) NULL | as `splits`: each level's score as a level run with the same play would get it (90 s, less the ticks but the winning one, plus 2 s a gold; a story's from its winning attempt: what unfolding scores), -2^31 for a level not won |
+| `deaths` | INT UNSIGNED NULL | `story_scores` only (schema 11): the attempts retried (ngine's `deaths`); NULL until simulated with it |
 
 Indexes: `board_rank` (board, `rank`) for a board in order, `player_board`
 (`player_id`, board) for a player's runs on a board, `player_best_by_board`

@@ -17,8 +17,9 @@ namespace db {
 // 7: the index of the scores function's rank ranges (0.12.0). 8: a player's
 // best runs indexed by board (0.14.0). 9: the boards' gold, the rankings'
 // indexes (0.15.0). 10: the tied rank's index with the score, for the
-// spreads (0.17.0).
-const int kSchemaVersion = 10;
+// spreads (0.17.0). 11: episode and story runs' splits and level scores, a
+// story run's deaths (0.19.0).
+const int kSchemaVersion = 11;
 
 // Metadata keys.
 extern const char* const kKeySchemaVersion;   // the schema's version

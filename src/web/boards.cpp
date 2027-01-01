@@ -178,7 +178,8 @@ std::vector<BoardRun> readBoardRuns(db::Connection& c, scores::Board board, uint
 	const std::string sql = std::string("SELECT s.`rank`, s.tied_rank, s.id, ") +
 		(unfolded ? "s.parent_type, s.parent_id" : "NULL, NULL") +
 		", s.player_id, p.name, s.score, s.og_score, s.frame_count, s.gold_count, s.engine, DATE_FORMAT(s.timestamp, " +
-		kTime + ") FROM " + b.scores + " s LEFT JOIN players p ON p.id = s.player_id WHERE s." + b.column + " = " + n +
+		kTime + "), " + (board == scores::Board::Story ? "s.deaths" : "NULL") + " FROM " + b.scores +
+		" s LEFT JOIN players p ON p.id = s.player_id WHERE s." + b.column + " = " + n +
 		" AND s.`rank` >= " + std::to_string(from) + " AND s.`rank` < " + std::to_string(from + count) +
 		" ORDER BY s.`rank`";
 	for (const db::Row& r : c.query(sql)) {
@@ -196,6 +197,7 @@ std::vector<BoardRun> readBoardRuns(db::Connection& c, scores::Board board, uint
 		run.gold = optionalCount(r[10]);
 		run.engine = r[11];
 		run.time = r[12].value_or("");
+		run.deaths = optionalCount(r[13]);
 		out.push_back(std::move(run));
 	}
 	return out;

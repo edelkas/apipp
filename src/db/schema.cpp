@@ -126,7 +126,9 @@ const char* const kTables[] = {
 // a second (the time as the game shows it, × 60, rounded): score from
 // ngine, og_score from the server. rank / tied_rank: denormalized (NULL
 // for runs not on the board).
-std::string scoresTable(const char* name, const char* board, const char* boardTable, bool unfolded)
+// `extra`: the type's own columns (schema 11: episodes' and stories' per-
+// level splits and scores, packed: scores/runs.h; a story's deaths).
+std::string scoresTable(const char* name, const char* board, const char* boardTable, bool unfolded, const char* extra = "")
 {
 	std::string sql = std::string("CREATE TABLE IF NOT EXISTS ") + name + " (" +
 		(unfolded ? " id BIGINT UNSIGNED NOT NULL PRIMARY KEY," : " id INT UNSIGNED NOT NULL PRIMARY KEY,") +
@@ -145,6 +147,7 @@ std::string scoresTable(const char* name, const char* board, const char* boardTa
 		sql += " parent_type TINYINT UNSIGNED NULL,"
 			" parent_id INT UNSIGNED NULL,";
 	}
+	sql += extra;
 	// The board in rank order; a player's runs on a board; a player's best
 	// runs by board with their ranks, read off the index (the player's
 	// page, by mode: a range of boards); the runs of a range of ranks, on
@@ -175,8 +178,10 @@ std::vector<std::string> tablesOfVersion2()
 {
 	return {
 		scoresTable("level_scores", "level_id", "levels", true),
-		scoresTable("episode_scores", "episode_id", "episodes", false),
-		scoresTable("story_scores", "story_id", "stories", false),
+		scoresTable("episode_scores", "episode_id", "episodes", false,
+			" splits VARBINARY(20) NULL, part_scores VARBINARY(20) NULL,"),
+		scoresTable("story_scores", "story_id", "stories", false,
+			" splits VARBINARY(100) NULL, part_scores VARBINARY(100) NULL, deaths INT UNSIGNED NULL,"),
 		scoresTable("userlevel_scores", "userlevel_id", "userlevels", false),
 		replaysTable("level_replays"),
 		replaysTable("episode_replays"),
@@ -299,6 +304,17 @@ std::vector<std::vector<std::string>> upgradeSteps()
 			"-index episode_scores ranking_tied",
 			"-index story_scores ranking_tied",
 			"-index userlevel_scores ranking_tied",
+		},
+		{
+			// 10 -> 11: episode and story runs' splits and level scores, a
+			// story run's deaths. NULL until simulated again: they count as
+			// pending (scores::pendingCondition), so the pipeline and
+			// `scores simulate` fill them.
+			"+column episode_scores splits VARBINARY(20) NULL",
+			"+column episode_scores part_scores VARBINARY(20) NULL",
+			"+column story_scores splits VARBINARY(100) NULL",
+			"+column story_scores part_scores VARBINARY(100) NULL",
+			"+column story_scores deaths INT UNSIGNED NULL",
 		},
 	};
 }

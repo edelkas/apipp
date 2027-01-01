@@ -48,7 +48,8 @@ official server's data. Work in progress. So far:
   community's total); the boards by the spread of their scores between
   two ranks; the campaign's levels, episodes and stories by mode
   and tab (each one's 0th, scores and gold, an episode's or story's
-  cleanliness, sorted by any column); a random level, userlevel or
+  cleanliness, a story 0th's deaths, sorted by any column); an episode or
+  story run's level scores, splits and deaths; a random level, userlevel or
   player from the search box; a
   palette per visitor; a frame of tiles around it all. The other functions
   (userlevels, players) come next.

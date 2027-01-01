@@ -153,6 +153,9 @@ bool Ngine::simulate(const std::vector<std::string>& levelBlocks, const std::vec
 		run.score = run.hasScore ? r["score"].get<double>() : 0;
 		run.frames = u32(r, "frames");
 		run.gold = u32(r, "gold");
+		if (r.contains("deaths") && r["deaths"].is_number_integer()) {
+			run.deaths = r["deaths"].get<int>();
+		}
 		if (r.contains("splits")) {
 			for (const nlohmann::json& s : r["splits"]) {
 				Split split;
