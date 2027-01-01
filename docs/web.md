@@ -43,6 +43,7 @@ chain, and the key). There is no HTTP-to-HTTPS redirect.
 | `/levels`, `/episodes`, `/stories` | the campaign's lists ([below](#the-campaigns-lists)); `?mode=M&tab=N` |
 | `/userlevels`, `/players` | the bar's other functions: not there yet (a message) |
 | `/search` | the search ([below](#search)) |
+| `/random?in=levels\|userlevels\|players` | the search box's *random*: a redirect to a random one's page ([below](#search)) |
 | `/level/N`, `/episode/N`, `/story/N`, `/userlevel/N` | the board's page ([below](#the-boards-pages)); `?from=R`: the leaderboard at rank R |
 | `/level/N/scores?from=R&count=C` (and the others') | a block of the leaderboard, for site.js |
 | `/level/N/map`, `/userlevel/N/map` | the map, as the editor's file |
@@ -99,6 +100,16 @@ and `_` are plain characters. An empty text matches every name. The page
 has two boxes in the middle: the search form with its filters, then the
 results.
 
+Beside *go*, *random* (`/random?in=KIND`, the box's text ignored and not
+required) goes to the page of a random level, userlevel or player (one
+with a name), each as likely: the kind's ids are kept in memory (125,175
+userlevels: 0.5 MB) and read again once `[web] stats_refresh` seconds have
+gone by, when the next pick asks. A pick takes 1.6 ms; one that reads the
+ids 14-40 ms (test database). (Counting the table and reading up to a
+random place took 0.2-0.3 s for the userlevels; a random id in the ids'
+range is quick but not fair: the ids have gaps, the first coop and race
+levels would come up hundreds of times as often.)
+
 | Search | Filters (each optional; all combine) | Results' columns |
 |---|---|---|
 | `levels` | mode; tab (the list follows the mode) | ID, mode, tab, code, name |
@@ -152,9 +163,19 @@ middle: a summary, then the leaderboard.
 |---|---|
 | level | ID, mode, code, name, its episode (a link; none in the secret tabs), scores, entities, the map |
 | (all three) | at the title row's right, *prev* and *next*: the boards before and after by id, across tabs and modes (a dimmed one at either end) |
-| episode | ID, mode, code, its levels (links, with their names), its story (when it has one), scores |
-| story | ID, mode, code, its episodes (links), scores |
+| episode | ID, mode, code, its levels (links, with their names), its story (when it has one), scores, cleanliness |
+| story | ID, mode, code, its episodes (links), scores, cleanliness |
 | userlevel | ID, mode, name, author (a link), published (date and time, UTC), favs (++), scores, entities, the map |
+
+*Cleanliness* (inne's): how close the board's 0th comes to its levels'
+best: the levels' 0ths summed, less the 90 s each level after the first
+starts with (4 x 90 s for an episode, 24 x 90 s for a story), minus the
+0th's score. 0 is as good as the levels' 0ths; more is that much lost
+(less than 0 only when a level's 0th is worse than the episode's run of
+it). *None* without a 0th, *unknown* while one of its levels has none.
+An episode's levels are ids 5 x id to 5 x id + 4, a story's 25 x id to
+25 x id + 24 (checked against `episode_id` and the codes): one query over
+`ranking_rank` (`rank` = 0, the id range).
 
 *Scores* is the board's `scores` column: its runs that are not obsolete,
 of players not blacklisted. *Entities* come from the map (`map_data`,
@@ -395,6 +416,7 @@ at first:
 | code | an episode's or story's links to its page |
 | name | levels only, a link to the level's page |
 | 0th | the 0th's score (ngine's), a link to the run's page; *none* without a ranked run |
+| cleanliness | episodes and stories: the 0th against its levels' 0ths ([the boards' pages](#the-boards-pages)); *unknown* while a level has no 0th; sorted below every value |
 | player | the 0th's player, a link to their page |
 | scores | the board's `scores` column (ranked runs: non-obsolete, players not blacklisted) |
 | gold | the board's `gold` column (schema 9; *unknown* without a readable map) |
@@ -405,6 +427,12 @@ the boards (by mode and tab) joined to their 0th by `board_rank` (board,
 and its player. Measured on the test database: every level 152 ms (4,690
 rows: 1.7 MB, 186 kB gzipped), solo levels 45 ms, every episode 13 ms,
 every story 4 ms.
+
+The cleanliness is not stored: the level 0ths of the boards listed are
+summed by `level_id DIV 5` (or 25) in one query, a covering range scan of
+`ranking_rank` at `rank` = 0 (a row per level whatever the runs: 3.5 ms
+for all 4,690). Every episode's list takes 22 ms with it (13 ms before),
+every story's 7 ms, an episode's or story's page 5 ms.
 
 ## A run's page
 
@@ -634,6 +662,16 @@ database, 204,688 ranked runs with ties (0th to 999,999th) 94 ms; a kept
 list 4-6 ms. In MySQL, `GROUP BY` over the same ranges took 0.6 s
 (without ties) and 3.7 s (with ties, before schema 10) on the test
 database.
+
+## Checked (0.18.0, 2027-01-01)
+
+The cleanliness of all 880 episodes (611 with a value, 269 with no 0th)
+and 65 stories on the test database against SQL written apart (the
+levels through `episode_id` and `story_id`, not the id ranges), and on 14
+of their pages; Chrome sorting the column both ways. *random*: 3,000
+level picks by mode as the levels are (46.4 / 24.1 / 29.5% against 47.2
+/ 24.1 / 28.7%); the button with the box empty for each kind (*go* still
+needs a text).
 
 ## Checked (0.17.0, 2026-12-31)
 

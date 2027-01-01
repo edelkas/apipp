@@ -47,6 +47,13 @@ struct BoardSummary {
 	std::string entities;             // "1 ninja, 3 mines, ..." ("" none, or no map)
 	std::string mapError;             // the map is there and does not read
 	std::optional<uint32_t> prev, next; // levels, episodes, stories: the boards before and after, by id
+	// Episodes and stories: the 0th's score, its levels' 0ths (summed, and
+	// how many have one), and the cleanliness (campaign.h; none without a
+	// 0th or with a level without one).
+	std::optional<int> zeroth;
+	int64_t levelSum = 0;
+	int levelsWithZeroth = 0;
+	std::optional<int> cleanliness;
 };
 
 struct BoardRun {

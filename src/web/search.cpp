@@ -260,4 +260,19 @@ SearchResult runSearch(db::Connection& c, const SearchQuery& q, size_t max)
 	return r;
 }
 
+std::vector<uint32_t> randomIds(db::Connection& c, SearchKind kind)
+{
+	const char* sql = kind == SearchKind::Levels ? "SELECT id FROM levels" : kind == SearchKind::Userlevels ?
+		"SELECT id FROM userlevels" : "SELECT id FROM players WHERE name IS NOT NULL";
+	std::vector<uint32_t> ids;
+	c.each(sql, [&ids](const char* const* v) { ids.push_back(static_cast<uint32_t>(std::strtoul(v[0], nullptr, 10))); });
+	return ids;
+}
+
+std::string randomPath(SearchKind kind, uint32_t id)
+{
+	return std::string(kind == SearchKind::Levels ? "/level/" : kind == SearchKind::Userlevels ? "/userlevel/" : "/player/") +
+		std::to_string(id);
+}
+
 } // namespace web

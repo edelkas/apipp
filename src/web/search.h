@@ -77,4 +77,10 @@ struct SearchResult {
 std::string likePattern(const std::string& text);
 SearchResult runSearch(db::Connection& c, const SearchQuery& query, size_t max);
 
+// The search box's random button (/random?in=KIND): the ids to pick from,
+// each as likely (levels, userlevels; players with a name), and an id's
+// page ("/level/12").
+std::vector<uint32_t> randomIds(db::Connection& c, SearchKind kind);
+std::string randomPath(SearchKind kind, uint32_t id);
+
 } // namespace web

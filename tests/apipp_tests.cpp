@@ -986,6 +986,12 @@ void testWeb()
 	CHECK(badRanking && badRanking->status == 400 && badRanking->body.find("Rank by count, gold") != std::string::npos);
 	auto rankingBlock = client.Get("/rankings/block?ranking=gold");
 	CHECK(rankingBlock && rankingBlock->status == 503);
+	auto noRandom = client.Get("/random?in=players");
+	CHECK(noRandom && noRandom->status == 503);
+	auto badRandom = client.Get("/random?in=episodes");
+	CHECK(badRandom && badRandom->status == 400 && badRandom->body.find("A random level, userlevel or player.") != std::string::npos);
+	CHECK(badRandom->body.find("<button type=\"submit\" formaction=\"/random\" formnovalidate title=\"a random one\">random"
+		"</button></form>") != std::string::npos);
 	auto placeholder = client.Get("/userlevels");
 	CHECK(placeholder && placeholder->status == 200 && placeholder->body.find("Not available yet") != std::string::npos);
 	auto scores = client.Get("/scores");
@@ -1172,6 +1178,21 @@ void testBoardPage()
 	CHECK(eh.find("<a href=\"/level/10\">SI-A-02-00</a> x<br><a href=\"/level/11\">SI-A-02-01</a> y") != std::string::npos &&
 		eh.find("<td class=\"label\">story</td><td><a href=\"/story/0\">SI-A</a>") != std::string::npos &&
 		eh.find("Leaderboard: no runs ranked yet") != std::string::npos && eh.find("entities") == std::string::npos);
+	// The cleanliness: none without a 0th; unknown with a level short of
+	// one; else the levels' 0ths less 4 * 90 s, against the 0th.
+	CHECK(eh.find("<td class=\"label\">cleanliness</td><td><span class=\"dim\">none (no 0th)</span></td>") != std::string::npos);
+	e.zeroth = 30000;
+	e.levelSum = 40000;
+	e.levelsWithZeroth = 3;
+	CHECK(web::renderPage(site, web::boardPage(site, side, e, {}, 0, 0, 20)).find("<td class=\"label\">cleanliness</td><td>"
+		"<span class=\"dim\">unknown (2 of its 5 levels without a 0th)</span></td>") != std::string::npos);
+	e.levelsWithZeroth = 5;
+	e.levelSum = 52000;
+	e.cleanliness = web::cleanliness(scores::Board::Episode, 52000, 30000);
+	CHECK(e.cleanliness == 400 && web::renderPage(site, web::boardPage(site, side, e, {}, 0, 0, 20)).find("<td class=\"label\">"
+		"cleanliness</td><td>6.667 <span class=\"dim\">(its levels' 0ths, 866.667, less 360 for their starts, against the 0th's "
+		"500.000)</span></td>") != std::string::npos);
+	CHECK(web::cleanliness(scores::Board::Story, 24 * 5400 + 1000, 1020) == -20 && web::levelsPer(scores::Board::Story) == 25);
 	web::BoardSummary st;
 	st.board = scores::Board::Story;
 	st.code = "SI-A";
@@ -1567,6 +1588,21 @@ void testCampaign()
 	q.tab = 0;
 	boards.resize(1);
 	boards[0].code = "SI-00";
+	boards[0].zeroth.reset();
+	html = web::renderPage(site, web::campaignPage(site, side, q, "", pairs, &boards, 20));
+	CHECK(html.find("<td class=\"nowrap\"><a href=\"/story/3\">SI-00</a></td><td class=\"n\" data-v=\"-1\"><span class=\"dim\">"
+		"none</span></td><td class=\"n\" data-v=\"-999999999\"><span class=\"dim\">none</span></td><td data-v=\"\">") !=
+		std::string::npos && html.find("<th class=\"n\" data-sort=\"num\">0th</th><th class=\"n\" data-sort=\"num\">"
+		"cleanliness</th><th>player</th>") != std::string::npos);
+	boards[0].zeroth = web::CampaignZeroth{77, 90000, 5, std::nullopt};
+	boards[0].cleanliness = 1234;
+	html = web::renderPage(site, web::campaignPage(site, side, q, "", pairs, &boards, 20));
+	CHECK(html.find("<a href=\"/score/story/77\">1500.000</a></td><td class=\"n\" data-v=\"1234\">20.567</td><td>"
+		"<a href=\"/player/5\">") != std::string::npos);
+	boards[0].cleanliness.reset();
+	html = web::renderPage(site, web::campaignPage(site, side, q, "", pairs, &boards, 20));
+	CHECK(html.find("1500.000</a></td><td class=\"n\" data-v=\"-999999999\"><span class=\"dim\">unknown</span></td>") !=
+		std::string::npos);
 	boards[0].zeroth.reset();
 	html = web::renderPage(site, web::campaignPage(site, side, q, "", pairs, &boards, 20));
 	CHECK(html.find("<td class=\"nowrap\"><a href=\"/story/3\">SI-00</a></td><td class=\"n\" data-v=\"-1\">") !=

@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <exception>
 #include <optional>
+#include <random>
 
 #include <httplib.h>
 #include <zlib.h>
@@ -212,6 +213,30 @@ std::shared_ptr<const SpreadList> WebServer::spreadList(const SpreadQuery& q, do
 	return r;
 }
 
+std::optional<uint32_t> WebServer::randomId(SearchKind kind, double keep)
+{
+	const int64_t now = static_cast<int64_t>(std::time(nullptr));
+	std::shared_ptr<const std::vector<uint32_t>> ids;
+	{
+		std::lock_guard<std::mutex> hold(randomLock_);
+		const RandomIds& r = random_[static_cast<int>(kind)];
+		if (r.ids && static_cast<double>(now - r.readAt) < keep) {
+			ids = r.ids;
+		}
+	}
+	if (!ids) {
+		// (Two pages at once may both read them: the later is kept.)
+		ids = std::make_shared<const std::vector<uint32_t>>(pool_->run([&](db::Connection& c) { return randomIds(c, kind); }));
+		std::lock_guard<std::mutex> hold(randomLock_);
+		random_[static_cast<int>(kind)] = {ids, now};
+	}
+	if (ids->empty()) {
+		return std::nullopt;
+	}
+	static thread_local std::mt19937_64 random{std::random_device{}()};
+	return (*ids)[std::uniform_int_distribution<size_t>(0, ids->size() - 1)(random)];
+}
+
 SideData WebServer::side() const { return source_.side(); }
 
 void WebServer::loadFiles()
@@ -389,6 +414,40 @@ void WebServer::routes()
 		}
 		res.set_header("Cache-Control", "no-store");
 		res.set_redirect(safeBack(back) ? back : "/", 303);
+	});
+	// The search box's random button: to a random level's, userlevel's or
+	// player's page (?in=KIND; the box's text is ignored).
+	s.Get("/random", [this, page](const httplib::Request& req, httplib::Response& res) {
+		const std::string in = req.get_param_value("in");
+		const SearchKind kind = in == "userlevels" ? SearchKind::Userlevels : in == "players" ? SearchKind::Players
+			: SearchKind::Levels;
+		auto fail = [&](int status, const std::string& why) {
+			const std::shared_ptr<const Look> look = this->look();
+			const Site site = siteFor(req, *look);
+			page(res, site, messagePage(site, side(), status, "random", "", why));
+		};
+		if (!in.empty() && in != "levels" && in != "userlevels" && in != "players") {
+			fail(400, "A random level, userlevel or player.");
+			return;
+		}
+		if (pool_ == nullptr) {
+			fail(503, "The database is not available.");
+			return;
+		}
+		std::optional<uint32_t> id;
+		try {
+			id = randomId(kind, look()->web.statsRefresh);
+		} catch (const db::Error& e) {
+			APIPP_LOG_WARNING("web: random: %s", e.what());
+			fail(503, "The database failed (logged). Try again later.");
+			return;
+		}
+		if (!id) {
+			fail(404, std::string("There are no ") + kindName(kind) + " yet.");
+			return;
+		}
+		res.set_header("Cache-Control", "no-store");
+		res.set_redirect(randomPath(kind, *id), 302);
 	});
 	s.Get("/search", [this, page](const httplib::Request& req, httplib::Response& res) {
 		const std::shared_ptr<const Look> look = this->look();

@@ -139,7 +139,8 @@ Box searchBox()
 				 "<select name=\"in\"><option value=\"levels\">levels</option>"
 				 "<option value=\"userlevels\">userlevels</option>"
 				 "<option value=\"players\">players</option></select>"
-				 "<button type=\"submit\">go</button></form>")),
+				 "<button type=\"submit\">go</button>"
+				 "<button type=\"submit\" formaction=\"/random\" formnovalidate title=\"a random one\">random</button></form>")),
 		1);
 }
 
@@ -694,6 +695,14 @@ Box summaryBox(const BoardSummary& s)
 		rows += field("favs", app::thousandsOf(s.favs));
 	}
 	rows += field("scores", app::thousandsOf(s.scores));
+	if (s.board == scores::Board::Episode || s.board == scores::Board::Story) {
+		const int per = levelsPer(s.board);
+		const std::string why = !s.zeroth ? "none (no 0th)" : "unknown (" + std::to_string(per - s.levelsWithZeroth) + " of its " +
+			std::to_string(per) + " levels without a 0th)";
+		rows += field("cleanliness", s.cleanliness ? scoreText(*s.cleanliness) + " <span class=\"dim\">(its levels' 0ths, " +
+			scoreText(static_cast<int>(s.levelSum)) + ", less " + std::to_string((per - 1) * 90) + " for their starts, against the "
+			"0th's " + scoreText(*s.zeroth) + ")</span>" : "<span class=\"dim\">" + why + "</span>");
+	}
 	if (s.board == scores::Board::Level || userlevel) {
 		if (!s.hasMap) {
 			rows += field("entities", "<span class=\"dim\">no map in the database</span>");
@@ -1291,21 +1300,27 @@ Box campaignListBox(const CampaignQuery& q, const std::vector<CampaignBoard>& bo
 		// The board's page from its name (a level's) or its code (the others').
 		body += level ? "<td class=\"nowrap\">" + code + "</td><td>" + link(path, b.id, escape(b.name)) + "</td>"
 			: "<td class=\"nowrap\">" + link(path, b.id, code) + "</td>";
+		// (Episodes and stories: the cleanliness between the 0th and its
+		// player; unknown ones sort below every value.)
+		const std::string clean = level ? std::string() : b.cleanliness ? "<td class=\"n\" data-v=\"" +
+			std::to_string(*b.cleanliness) + "\">" + scoreText(*b.cleanliness) + "</td>" : "<td class=\"n\" data-v=\"-999999999\">"
+			"<span class=\"dim\">" + std::string(b.zeroth ? "unknown" : "none") + "</span></td>";
 		if (b.zeroth) {
 			body += "<td class=\"n\" data-v=\"" + std::to_string(b.zeroth->score) + "\"><a href=\"" +
-				scorePath(q.board, b.zeroth->runId) + "\">" + scoreText(b.zeroth->score) + "</a></td><td>" +
+				scorePath(q.board, b.zeroth->runId) + "\">" + scoreText(b.zeroth->score) + "</a></td>" + clean + "<td>" +
 				playerLink(b.zeroth->playerId, b.zeroth->player) + "</td>";
 		} else {
-			body += "<td class=\"n\" data-v=\"-1\">" + none + "</td><td data-v=\"\">" + none + "</td>";
+			body += "<td class=\"n\" data-v=\"-1\">" + none + "</td>" + clean + "<td data-v=\"\">" + none + "</td>";
 		}
 		body += numberCell(b.scores) + (b.gold ? numberCell(*b.gold) : "<td class=\"n\" data-v=\"-1\"><span class=\"dim\">"
 			"unknown</span></td>") + "</tr>\n";
 	}
 	// (Numbers' headers at the right, as their cells.)
 	const std::string heads = head("ID", true, "n") + head("mode", true) + head("tab", true) + head("code", false) +
-		(level ? head("name", false) : std::string()) + head("0th", true, "n") + head("player", false) +
+		(level ? head("name", false) : std::string()) + head("0th", true, "n") +
+		(level ? std::string() : head("cleanliness", true, "n")) + head("player", false) +
 		head("scores", true, "n") + head("gold", true, "n");
-	const int columns = level ? 9 : 8;
+	const int columns = 9; // (levels: a name; the others: a cleanliness)
 	std::string title = app::thousandsOf(boards.size()) + " " + (boards.size() == 1 ? (level ? std::string("level")
 		: q.board == scores::Board::Episode ? std::string("episode") : std::string("story")) :
 		std::string(kCampaignPlurals[static_cast<int>(q.board)]));

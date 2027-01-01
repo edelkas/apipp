@@ -47,7 +47,18 @@ struct CampaignBoard {
 	uint64_t scores = 0;                // the board's scores column
 	std::optional<uint32_t> gold;       // the board's gold column (none: unknown)
 	std::optional<CampaignZeroth> zeroth;
+	// Episodes and stories: how close the 0th comes to its levels' 0ths
+	// (cleanliness(); none without a 0th, or a level without one).
+	std::optional<int> cleanliness;
 };
+
+// An episode's or story's cleanliness, inne's: its levels' 0ths summed,
+// less the 90 s each level after the first starts with (4 * 90 s for an
+// episode, 24 * 90 s for a story), minus the board's 0th; in 60ths. 0: as
+// good as the levels' best; more: that much lost.
+int cleanliness(scores::Board board, int levelSum, int zeroth);
+// The levels of an episode (5) or story (25): ids from id * that.
+int levelsPer(scores::Board board);
 
 // The (mode, tab) pairs the type's boards have, in order.
 std::vector<std::pair<int, int>> campaignTabs(db::Connection& c, scores::Board board);

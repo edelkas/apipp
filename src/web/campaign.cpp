@@ -10,6 +10,13 @@ uint64_t number(const std::optional<std::string>& v) { return v ? std::stoull(*v
 
 } // namespace
 
+int levelsPer(scores::Board board) { return board == scores::Board::Story ? 25 : 5; }
+
+int cleanliness(scores::Board board, int levelSum, int zeroth)
+{
+	return levelSum - (levelsPer(board) - 1) * 90 * 60 - zeroth;
+}
+
 bool parseCampaignQuery(const std::map<std::string, std::string>& params, scores::Board board, CampaignQuery& q,
 	std::string& error)
 {
@@ -93,6 +100,24 @@ std::vector<CampaignBoard> readCampaign(db::Connection& c, const CampaignQuery& 
 			board.zeroth = z;
 		}
 		out.push_back(std::move(board));
+	}
+	// Episodes and stories: the level 0ths by id / 5 (or 25), off
+	// ranking_rank (rank, level_id, ..., score) for the boards listed.
+	if (!level && !out.empty()) {
+		const int per = levelsPer(q.board);
+		const uint64_t lo = uint64_t(out.front().id) * per, hi = uint64_t(out.back().id) * per + per - 1;
+		std::map<uint32_t, std::pair<int64_t, int>> sums; // by board: the sum, the levels
+		for (const db::Row& r : c.query("SELECT level_id DIV " + std::to_string(per) + ", SUM(score), COUNT(score) FROM "
+				 "level_scores WHERE `rank` = 0 AND level_id BETWEEN " + std::to_string(lo) + " AND " + std::to_string(hi) +
+				 " GROUP BY 1")) {
+			sums[static_cast<uint32_t>(number(r[0]))] = {std::stoll(r[1].value_or("0")), static_cast<int>(number(r[2]))};
+		}
+		for (CampaignBoard& board : out) {
+			const auto it = sums.find(board.id);
+			if (board.zeroth && it != sums.end() && it->second.second == per) {
+				board.cleanliness = cleanliness(q.board, static_cast<int>(it->second.first), board.zeroth->score);
+			}
+		}
 	}
 	return out;
 }

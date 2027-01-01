@@ -6,6 +6,7 @@
 // keeps.
 
 #include <memory>
+#include <optional>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -80,6 +81,15 @@ private:
 	// The ranking of `q`: kept, or computed now (and kept).
 	std::shared_ptr<const Ranking> ranking(const RankingQuery& q, double keep);
 	KeptResults<SpreadList> spreads_; // computed spreads, kept as long
+	// The random button's ids by kind (SearchKind), read again after
+	// [web] stats_refresh seconds; a random one of them.
+	struct RandomIds {
+		std::shared_ptr<const std::vector<uint32_t>> ids;
+		int64_t readAt = 0;
+	};
+	std::mutex randomLock_;
+	RandomIds random_[3];
+	std::optional<uint32_t> randomId(SearchKind kind, double keep);
 	std::shared_ptr<const SpreadList> spreadList(const SpreadQuery& q, double keep);
 };
 

@@ -1,6 +1,7 @@
 #include "boards.h"
 
 #include "db/connection.h"
+#include "web/campaign.h"
 #include "levels/map.h"
 
 namespace web {
@@ -128,6 +129,22 @@ bool readBoardSummary(db::Connection& c, scores::Board board, uint32_t id, Board
 		}
 		if (!near.empty() && near[0][1]) {
 			out.next = static_cast<uint32_t>(number(near[0][1]));
+		}
+	}
+	if (board == scores::Board::Episode || board == scores::Board::Story) {
+		const int per = levelsPer(board);
+		const std::vector<db::Row> z = c.query(std::string("SELECT (SELECT score FROM ") + b.scores + " WHERE " + b.column +
+			" = " + n + " AND `rank` = 0), SUM(score), COUNT(score) FROM level_scores WHERE `rank` = 0 AND level_id BETWEEN " +
+			std::to_string(uint64_t(id) * per) + " AND " + std::to_string(uint64_t(id) * per + per - 1));
+		if (!z.empty()) {
+			if (z[0][0]) {
+				out.zeroth = std::stoi(*z[0][0]);
+			}
+			out.levelSum = z[0][1] ? std::stoll(*z[0][1]) : 0;
+			out.levelsWithZeroth = static_cast<int>(number(z[0][2]));
+			if (out.zeroth && out.levelsWithZeroth == per) {
+				out.cleanliness = cleanliness(board, static_cast<int>(out.levelSum), *out.zeroth);
+			}
 		}
 	}
 	const std::vector<db::Row> top = c.query(std::string("SELECT MAX(`rank`) FROM ") + b.scores + " WHERE " + b.column +
