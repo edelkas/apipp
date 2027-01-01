@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(apipp VERSION 0.18.0 LANGUAGES CXX)
+project(apipp VERSION 0.18.1 LANGUAGES CXX)
 
 # API++: a third-party API server for N++. One executable, `apipp`.
 #
@@ -124,6 +124,7 @@ file(GLOB_RECURSE NPP_SOURCES CONFIGURE_DEPENDS npp/*.cpp)
 list(FILTER NPP_SOURCES EXCLUDE REGEX "/third_party/tinyxml/(tinyxml|tinyxmlparser|tinyxmlerror|tinystr)\\.cpp$")
 add_library(npp STATIC ${NPP_SOURCES}
     src/gameside/platform.cpp
+    src/gameside/board.cpp
     src/gameside/steam_api.cpp
     src/gameside/traffic.cpp)
 # The requests counted (src/gameside/traffic.h): the game's one call of
@@ -135,6 +136,7 @@ target_include_directories(npp BEFORE PUBLIC npp npp/third_party/curl/include)
 target_include_directories(npp PUBLIC src)
 target_compile_definitions(npp PUBLIC NPP_GAME_VERSION=2026 CURL_STATICLIB)
 target_link_libraries(npp PUBLIC ${APIPP_CURL} Threads::Threads ${CMAKE_DL_LIBS})
+target_link_libraries(npp PRIVATE nlohmann_json::nlohmann_json) # (board.cpp)
 # The reconstruction is warning-clean on MSVC x86, not under every compiler.
 if(MSVC)
     set_source_files_properties(${NPP_SOURCES} PROPERTIES COMPILE_OPTIONS "/w")
@@ -145,7 +147,7 @@ endif()
 # classes GCC calls non-standard-layout).
 set_source_files_properties(src/gameside/platform.cpp src/gameside/steam_api.cpp PROPERTIES
     COMPILE_OPTIONS "${APIPP_GAME_WARNINGS}")
-set_source_files_properties(src/gameside/traffic.cpp PROPERTIES COMPILE_OPTIONS "${APIPP_WARNINGS}")
+set_source_files_properties(src/gameside/traffic.cpp src/gameside/board.cpp PROPERTIES COMPILE_OPTIONS "${APIPP_WARNINGS}")
 
 # The levels fixture (data/levels.bin, `apipp fixture build`), built in.
 set(APIPP_FIXTURE ${CMAKE_CURRENT_SOURCE_DIR}/data/levels.bin)

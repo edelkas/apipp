@@ -28,6 +28,7 @@
 #include "db/players.h"
 #include "dump/dump.h"
 #include "fixtures/fixtures.h"
+#include "gameside/board.h"
 #include "gameside/traffic.h"
 #include "pipeline/fresh.h"
 #include "pipeline/scheduler.h"
@@ -1708,6 +1709,49 @@ void testSpreads()
 }
 
 // The rankings: their parameters, their order and ties, their pages.
+// get_scores bodies the game's JSON reader rejects (a name ending in a
+// backslash or a quote), read as its callback would have.
+void testScoresBody()
+{
+	auto row = [](int rank, const std::string& name) {
+		return "{\"score\":" + std::to_string(179950 - rank * 100) + ",\"rank\":" + std::to_string(rank) + ",\"user_id\":" +
+			std::to_string(1000 + rank) + ",\"user_name\":" + name + ",\"replay_id\":" + std::to_string(4184000 + rank) + "}";
+	};
+	// (The names as a JSON server writes them: "ab\\" is ab and a backslash.)
+	const std::string body = "{\"userInfo\":{},\"scores\":[" + row(0, "\"r0\"") + "," + row(1, "\"ends in a backslash\\\\\"") +
+		"," + row(2, "\"ends in a quote\\\"\"") + "],\"query_type\":0,\"level_id\":23672}";
+	gameside::Scores s;
+	CHECK(gameside::readScoresBody(body, "me", s) && s.levelType == 0 && s.id == 23672 && s.queryType == 0 && s.count == 3 &&
+		s.rows.size() == 3 && s.mine.score == -1 && s.mine.name.empty());
+	CHECK(s.rows[1].score == 179850 && s.rows[1].rank == 1 && s.rows[1].userId == 1001 && s.rows[1].replayId == 4184001 &&
+		s.rows[1].name == "ends in a backsl" && s.rows[2].name == "ends in a quote\"" && s.rows[0].name == "r0");
+	// userInfo: the logged-in player's name; a story; a name not a string.
+	const std::string story = "{\"userInfo\":{\"my_score\":5,\"my_rank\":8,\"my_replay_id\":9,\"my_display_name\":\"x\"},"
+		"\"scores\":[" + row(0, "12") + "],\"query_type\":2,\"story_id\":7}";
+	CHECK(gameside::readScoresBody(story, "a player name longer than 16", s) && s.levelType == 2 && s.id == 7 &&
+		s.queryType == 2 && s.mine.score == 5 && s.mine.rank == 8 && s.mine.replayId == 9 && s.mine.name == "a player name lo" &&
+		s.rows.size() == 1 && s.rows[0].name.empty());
+	// level_id first; an empty board; 25 rows: 20 kept, all counted.
+	CHECK(gameside::readScoresBody("{\"scores\":[],\"query_type\":0,\"episode_id\":3,\"level_id\":4}", "", s) &&
+		s.levelType == 0 && s.id == 4 && s.rows.empty() && s.count == 0);
+	std::string many = "{\"scores\":[";
+	for (int i = 0; i < 25; i++) {
+		many += (i ? "," : "") + row(i, "\"p\"");
+	}
+	CHECK(gameside::readScoresBody(many + "],\"query_type\":0,\"level_id\":1}", "", s) && s.rows.size() == 20 && s.count == 25);
+	// What the callback would not take either: out untouched.
+	s = gameside::Scores();
+	const std::string noReplay = "{\"score\":1,\"rank\":0,\"user_id\":2,\"user_name\":\"n\"}";
+	CHECK(!gameside::readScoresBody("{\"scores\":[" + noReplay + "],\"query_type\":0,\"level_id\":1}", "", s) && s.id == -1);
+	CHECK(!gameside::readScoresBody("{\"scores\":[],\"query_type\":9,\"level_id\":1}", "", s));
+	CHECK(!gameside::readScoresBody("{\"scores\":[],\"level_id\":1}", "", s));
+	CHECK(!gameside::readScoresBody("{\"scores\":[],\"query_type\":0}", "", s));
+	CHECK(!gameside::readScoresBody("{\"query_type\":0,\"level_id\":1}", "", s));
+	CHECK(!gameside::readScoresBody("{\"scores\":[],\"query_type\":0,\"level_id\":\"1\"}", "", s));
+	CHECK(!gameside::readScoresBody("{\"scores\":[" + row(0, "\"p\"") + "],\"query_type\":0,\"level_id\":1", "", s));
+	CHECK(!gameside::readScoresBody("-1337", "", s) && !gameside::readScoresBody("", "", s) && s.id == -1);
+}
+
 void testRankings()
 {
 	web::RankingQuery q;
@@ -2295,6 +2339,7 @@ int main(int argc, char** argv)
 	testReplay();
 	testScorePage();
 	testRankings();
+	testScoresBody();
 	testCampaign();
 	testSpreads();
 	std::printf("%d checks, %d failed\n", checks, failures);

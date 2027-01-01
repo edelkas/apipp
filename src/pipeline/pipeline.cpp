@@ -876,6 +876,10 @@ struct Pipeline::Impl {
 		if (!readScores(a, b.levelType, id, r, why)) {
 			return Outcome::Failed;
 		}
+		if (a.readByApipp) {
+			APIPP_LOG_INFO("%s: the game's JSON reader rejected it (a name ending in a backslash or a quote?): read by apipp",
+				what.c_str());
+		}
 		r.kind = Kind::Scores;
 		r.what = what;
 		r.board = board;

@@ -85,6 +85,11 @@ struct Answer {
 	std::string body;        // the answer's bytes, as received
 	std::string parsed;      // the bytes the callback handed on, when they are plain data
 	Scores scores;           // getHighScores
+	// getHighScores: the game's JSON reader rejected the body (status 3) and
+	// apipp read it as the game would have (board.h): status is then 0,
+	// gameStatus the game's own.
+	bool readByApipp = false;
+	int gameStatus = -1;
 	Replay replay;           // getReplay, getReplayByPlayer
 };
 

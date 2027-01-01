@@ -1,6 +1,6 @@
 {
   "name": "apipp",
-  "version": "0.18.0",
+  "version": "0.18.1",
   "description": "A third-party API for N++ highscore leaderboards",
   "dependencies": [
     {

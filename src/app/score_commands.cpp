@@ -161,6 +161,10 @@ int fetchScores(const Config& config, const std::string& boardName, uint32_t fir
 				rc = 1;
 				break;
 			}
+			if (answer.readByApipp) {
+				APIPP_LOG_INFO("get_scores %s: the game's JSON reader rejected it (a name ending in a backslash or a quote?): "
+					"read by apipp", label.c_str());
+			}
 			const std::map<int, std::string> names = fullNames(answer.body);
 
 			// The players and names first (a row's name, whole if the

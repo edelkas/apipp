@@ -4,6 +4,7 @@
 // and sleep for rsblsb (OpSys), and a driver that sends one request at a
 // time and waits for the game's callback.
 #include "gameside.h"
+#include "board.h"
 #include "traffic.h"
 
 #include <chrono>
@@ -320,10 +321,18 @@ Answer login(int waitMs)
 
 Answer getHighScores(unsigned int id, int levelType, int query, int waitMs)
 {
-	return run(Kind::Scores, [=](Pending* p) {
+	Answer a = run(Kind::Scores, [=](Pending* p) {
 		return server_interface->getHighScores(id, static_cast<HighScoreQuery_Enum>(query),
 			static_cast<PlayingLevelType_Enum>(levelType), onAnswer, p);
 	}, waitMs);
+	// A body the game's JSON reader rejects (a name ending in \ or ": board.h),
+	// read as its callback would have.
+	a.gameStatus = a.status;
+	if (a.completed && a.status == 3 && !a.body.empty() && readScoresBody(a.body, userName(), a.scores)) {
+		a.status = 0;
+		a.readByApipp = true;
+	}
+	return a;
 }
 
 Answer getReplay(unsigned int replayId, int levelType, int waitMs)

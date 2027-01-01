@@ -439,6 +439,9 @@ void report(const char* what, const gameside::Answer& answer, const std::string&
 	std::printf("%s: %s, status %d, transport %d, %zu bytes%s, parsed %zu bytes\n", what,
 		answer.completed ? "answered" : "NO ANSWER", answer.status, answer.transport, answer.body.size(),
 		answer.body == "-1337" ? " (-1337)" : "", answer.parsed.size());
+	if (answer.readByApipp) {
+		std::printf("%s: the game's JSON reader rejected it (status %d): read by apipp\n", what, answer.gameStatus);
+	}
 	if (!out.empty()) {
 		writePrivateFile(out, answer.body);
 		if (!answer.parsed.empty()) {

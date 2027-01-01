@@ -213,6 +213,32 @@ exist, a userlevel):
 
 - No id: empty body. `level_id=-1`: empty body. A level id that does not
   exist: an empty board (`{"scores": [], "query_type": 0, "level_id": 99999999}`).
+
+**Quirk (Code, Mock): a name ending in a backslash or a quote breaks the
+board for the game.** The game's JSON lexer (`rsblsb::Lexer::readString`)
+takes a backslash followed by a quote as an escaped quote and then skips
+the character after it unread. A JSON server writes such names as
+`"ab\\"` and `"ab\""`: in the first the second backslash and the closing
+quote read as an escaped quote, in the second the closing quote is the
+character skipped. Either way the string runs on into the next member and
+the answer does not parse:
+
+```
+ERROR: String missing end quote on line: 1, col N
+ERROR: Unable to parse JSON object, expecting String for name, got: replay_id
+ERROR: Unable to parse JSON object, expecting '}' at end of object.  Got {
+```
+
+and the callback reports status 3 with no rows: the game shows that board
+as empty while such a player is in its top 20 (or around the player, or
+among friends). Both npp.dll and libnpp.so do it (the mock answered 14
+boards, a name varied in each: those ending in `\`, `"`, `\\` or `\"`
+failed; a backslash or quote inside a name, control characters, newlines,
+tabs, non-ASCII raw or as `\u` escapes and slashes parse). apipp (0.18.1)
+reads such a body itself, as the callback would have
+(`src/gameside/board.h`): the answer's status becomes 0, and the pipeline
+logs `get_scores ...: the game's JSON reader rejected it ...: read by
+apipp` after the game's three lines.
 - Userlevels have boards too (Live: `level_id` of a userlevel gave its 3 rows).
 - The game's panel steps `qt` 0 to 8 in groups of 3 (Code). Only 0 to 2 are
   served.
