@@ -50,9 +50,10 @@ official server's data. Work in progress. So far:
   and tab (each one's 0th, scores and gold, an episode's or story's
   cleanliness, a story 0th's deaths, sorted by any column); an episode or
   story run's level scores, splits and deaths; a random level, userlevel or
-  player from the search box; a
-  palette per visitor; a frame of tiles around it all. The other functions
-  (userlevels, players) come next.
+  player from the search box; every archived player with their vanilla
+  scores and when first and last seen, sorted by any of them; a
+  palette per visitor; a frame of tiles around it all. The userlevels
+  function comes next.
 - **Settings from the command line** (`apipp config`, docs/config.md): any
   setting shown or changed in the file, its comments kept; at `start`'s
   prompt the live ones (intervals, log levels, most of the web pages')

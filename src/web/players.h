@@ -45,6 +45,7 @@ struct PlayerSummary {
 	HighscoreStats levels[2], episodes[2]; // by mode: solo, co-op
 	HighscoreStats stories;           // hardcore (solo's only)
 	HighscoreStats campaign;          // all of them summed
+	uint64_t unfoldedBest = 0;        // of the levels' best runs, those unfolded from episodes and stories
 	uint64_t userlevelScores = 0;     // runs on userlevels not obsolete
 	uint64_t maps = 0;
 	uint64_t favs = 0;                // their favs summed

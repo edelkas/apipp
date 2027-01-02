@@ -225,7 +225,7 @@
 		draw();
 	}
 
-	// A leaderboard, a ranking or the spreads: by rank, paged here. The page comes with
+	// A leaderboard, a ranking, the spreads or the players: by place, paged here. The page comes with
 	// one block of rows (ranks from a multiple of the block size); the
 	// others are asked for when a page needs them (/level/N/scores?from=R&
 	// count=B, or the ranking's /rankings/block?...&from=R&count=B: rows as
@@ -648,6 +648,7 @@
 	setUpBoard(document.getElementById('board'));
 	setUpBoard(document.getElementById('ranking'));
 	setUpBoard(document.getElementById('spreads-list'));
+	setUpBoard(document.getElementById('players-list'));
 	setUpRankingsForm();
 	setUpScoresForm();
 	setUpScores();

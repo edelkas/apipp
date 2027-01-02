@@ -22,7 +22,8 @@ Conventions:
 - `scores` columns are denormalized: the count of non-obsolete scores of
   players not blacklisted, kept up to date ([scores.md](scores.md)).
 
-Schema version 11. Version 10 had no `splits`, `part_scores` (episode and
+Schema version 12. Version 11 had no `vanilla_scores`, `first_seen` or
+`last_seen` on `players`; version 10 had no `splits`, `part_scores` (episode and
 story runs) or `deaths` (story runs); version 9 had `ranking_tied` (`tied_rank`, board,
 `player_id`) where `ranking_tied_score` is; version 8 had no `gold` on the boards tables and had
 `rank_board` (`rank`, board) where `ranking_rank` is, and no
@@ -143,9 +144,20 @@ levels the fixture's.
 | `id` | INT UNSIGNED | primary key; the server's user id |
 | `name` | VARCHAR(64) NULL | the latest name seen; NULL until one is |
 | `name_truncated` | BOOLEAN | the name is a level list's 16-byte cut, the whole name not seen yet |
+| `vanilla_scores` | INT UNSIGNED | (schema 12) the official campaign's boards (levels, episodes, stories) with a run of theirs: their runs not obsolete, a player having one best run a board |
+| `first_seen`, `last_seen` | DATETIME NULL | (schema 12) the `timestamp` of their earliest and latest archived run, userlevel runs' included; NULL without runs |
 
 A player gets a row when first seen in a score list, a replay or a level
-list, or when blacklisted.
+list, or when blacklisted. The last three columns are kept from the runs
+(`db/player_stats.h`), for the players function's list and its sorting:
+counted over all runs, `MIN`/`MAX(timestamp)` by player takes a minute on
+the test database (1.7 million level runs; no index holds the times), the
+count 3 s. `scores::Keeper::archive` gives a batch one time (its runs'
+`timestamp`), widens the players' `first_seen`/`last_seen` to it and
+counts their boards again off `player_board`; unfolding a level run counts
+its player's again. The upgrade to 12, `apipp import` and the archive
+command's seeding count everyone's (`!fill-players`: 5 s on the test
+database).
 
 ## aliases
 

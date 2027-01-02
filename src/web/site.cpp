@@ -991,10 +991,21 @@ Page playerPage(const Site& site, const SideData& data, const PlayerSummary& p)
 		rows += field("blacklisted", "since " + escape(p.blacklistedSince) + " <span class=\"dim\">(off the leaderboards)</span>");
 	}
 	rows += field("userlevels", "<a href=\"/search?in=userlevels&amp;author=" + id + "\">" + app::thousandsOf(p.maps) + "</a>");
-	// (Their runs in the scores function; a blacklisted player's are left
-	// out there unless let in.)
-	rows += field("vanilla scores", "<a href=\"/scores?player=" + id + (p.blacklistedSince.empty() ? "" : "&amp;blacklisted=1") +
-		"\">" + app::thousandsOf(p.campaign.best) + "</a>");
+	// Their best runs (not obsolete), and by type in the scores function (a
+	// blacklisted player's are left out there unless let in). The scores
+	// function lists the runs sent to the server: a level best unfolded from
+	// an episode or story run is counted beside.
+	auto runsOf = [&](const char* type, uint64_t n) {
+		return "<a href=\"/scores?type=" + std::string(type) + "&amp;player=" + id + "&amp;obsolete=0" +
+			(p.blacklistedSince.empty() ? "" : "&amp;blacklisted=1") + "\">" + app::thousandsOf(n) + "</a>";
+	};
+	const uint64_t levelRuns = p.levels[0].best + p.levels[1].best, episodeRuns = p.episodes[0].best + p.episodes[1].best;
+	const uint64_t unfolded = std::min(p.unfoldedBest, levelRuns);
+	rows += field("vanilla scores", app::thousandsOf(p.campaign.best) + " <span class=\"dim\">(best runs: levels</span> " +
+		runsOf("level", levelRuns - unfolded) + (unfolded == 0 ? std::string() : " <span class=\"dim\" title=\"level runs "
+			"unfolded from their episode and story runs\">+ " + app::thousandsOf(unfolded) + " unfolded</span>") +
+		"<span class=\"dim\">, episodes</span> " + runsOf("episode", episodeRuns) + "<span class=\"dim\">, stories</span> " +
+		runsOf("story", p.stories.best) + "<span class=\"dim\">)</span>");
 	rows += field("userlevel scores", app::thousandsOf(p.userlevelScores));
 	Box who = makeBox("Player " + (p.name && !p.name->empty() ? *p.name : id), rows, 2);
 	who.cls = "form summary";
@@ -1022,6 +1033,8 @@ Page playerPage(const Site& site, const SideData& data, const PlayerSummary& p)
 		line(i == 0 ? std::string("0th") : "top " + std::to_string(kTops[i]),
 			[i](const HighscoreStats& s) { return app::thousandsOf(s.tops[i]); });
 	}
+	// (Every ranked run: the tops' whole.)
+	line("all", [](const HighscoreStats& s) { return app::thousandsOf(s.ranked); });
 	line("points", [](const HighscoreStats& s) { return app::thousandsOf(s.points); });
 	line("average rank", [](const HighscoreStats& s) { return fraction(s.rankSum, s.ranked); });
 	Box scores = makeBox("Highscoring", table, 8);
@@ -1402,6 +1415,90 @@ Page campaignPage(const Site& site, const SideData& data, const CampaignQuery& q
 	}
 	addSideBoxes(page, site, data);
 	return page;
+}
+
+// -- the players ---------------------------------------------------------------
+
+namespace {
+
+std::string playerListRow(const PlayerRow& p, uint64_t place)
+{
+	auto when = [](const std::string& t) {
+		return t.empty() ? std::string("<td class=\"dim\">never</td>") : dateCell(t);
+	};
+	return "<tr data-rank=\"" + std::to_string(place) + "\"><td class=\"n\">" + std::to_string(p.id) + "</td><td>" +
+		playerLink(p.id, p.name) + "</td><td class=\"n\">" + app::thousandsOf(p.scores) + "</td>" + when(p.first) +
+		when(p.last) + "</tr>\n";
+}
+
+} // namespace
+
+Page playersListPage(const Site& site, const SideData& data, const PlayerListQuery& q, const std::string& error,
+	const std::vector<PlayerRow>* rows, uint64_t total, uint64_t from, uint64_t start, int pageSize)
+{
+	Page page;
+	page.title = "players";
+	page.current = "/players";
+	if (!error.empty() || rows == nullptr) {
+		Box b = makeBox("Players", "<tr><td>" + escape(error.empty() ? std::string("No list.") : error) + "</td></tr>\n", 1);
+		b.cls = "results";
+		page.middle.push_back(b);
+		page.status = error.empty() ? 503 : 400;
+		addSideBoxes(page, site, data);
+		return page;
+	}
+	const std::string query = playerListQueryString(q);
+	const std::string self = "/players?" + query;
+	// The headers sort (a click on the current one turns its order).
+	auto head = [&q](PlayerSort sort, const char* label, bool numeric) {
+		PlayerListQuery to;
+		to.sort = sort;
+		to.descending = q.sort == sort ? !q.descending : sort != PlayerSort::Name;
+		const std::string mark = q.sort == sort ? (q.descending ? "desc" : "asc") : "";
+		const std::string cls = std::string(numeric ? "n" : "") + (numeric && !mark.empty() ? " " : "") + mark;
+		return "<th" + (cls.empty() ? std::string() : " class=\"" + cls + "\"") + "><a href=\"" +
+			escape("/players?" + playerListQueryString(to)) + "\">" + label + "</a></th>";
+	};
+	std::string body;
+	for (size_t i = 0; i < rows->size(); i++) {
+		body += playerListRow((*rows)[i], from + i);
+	}
+	// Without the script: a block per page, links to the others.
+	auto at = [&self](uint64_t place, const char* label, bool on) {
+		return on ? "<a href=\"" + escape(self + "&from=" + std::to_string(place)) + "\">" + label + "</a> "
+				  : std::string("<a class=\"off\">") + label + "</a> ";
+	};
+	const uint64_t n = total;
+	const uint64_t last = n == 0 ? 0 : (n - 1) / kPlayerBlock * kPlayerBlock;
+	const std::string pager = at(0, "first", from > 0) + at(from >= kPlayerBlock ? from - kPlayerBlock : 0, "prev", from > 0) +
+		"<span>" + (n == 0 ? std::string("none") : app::thousandsOf(from + 1) + "-" +
+			app::thousandsOf(std::min<uint64_t>(n, from + kPlayerBlock)) + " of " + app::thousandsOf(n)) + "</span> " +
+		at(from + kPlayerBlock, "next", from + kPlayerBlock < n) + at(last, "last", from < last);
+	Box b;
+	b.own = true;
+	b.id = "players-list";
+	b.cls = "results board players";
+	b.rows = "<thead>\n<tr><th colspan=\"5\">Players: " + app::thousandsOf(n) + "</th></tr>\n<tr class=\"columns\" data-src=\"" +
+		"/players/block?" + escape(query) + "\" data-total=\"" + std::to_string(n) + "\" data-from=\"" + std::to_string(from) +
+		"\" data-start=\"" + std::to_string(start) + "\" data-block=\"" + std::to_string(kPlayerBlock) + "\" data-page=\"" +
+		std::to_string(pageSize) + "\">" + head(PlayerSort::Id, "ID", true) + head(PlayerSort::Name, "name", false) +
+		head(PlayerSort::Scores, "scores", true) + head(PlayerSort::First, "first seen", false) +
+		head(PlayerSort::Last, "last seen", false) + "</tr>\n</thead>\n<tbody>\n" +
+		(n == 0 ? "<tr><td colspan=\"5\" class=\"dim\">No player archived yet.</td></tr>\n" : body) +
+		"</tbody>\n<tfoot><tr><td colspan=\"5\" class=\"bar pager\">" + pager + "</td></tr></tfoot>\n";
+	page.middle.push_back(b);
+	addSideBoxes(page, site, data);
+	return page;
+}
+
+std::string playersBlock(const std::vector<PlayerRow>& rows, uint64_t total, uint64_t from)
+{
+	std::string html = "<table data-total=\"" + std::to_string(total) + "\" data-from=\"" + std::to_string(from) +
+		"\"><tbody>\n";
+	for (size_t i = 0; i < rows.size(); i++) {
+		html += playerListRow(rows[i], from + i);
+	}
+	return html + "</tbody></table>\n";
 }
 
 // -- the spreads ---------------------------------------------------------------

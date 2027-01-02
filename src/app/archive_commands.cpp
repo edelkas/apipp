@@ -11,6 +11,7 @@
 #include <utility>
 
 #include "app/log.h"
+#include "db/player_stats.h"
 #include "db/connection.h"
 #include "db/players.h"
 #include "db/schema.h"
@@ -373,6 +374,7 @@ int seedScores(const Config& config, const std::string& fixtureFile)
 				std::to_string(n) + " of " + std::to_string(touched.size()));
 		}
 		boardsProgress.finish(std::to_string(touched.size()) + " boards");
+		db::recountPlayers(c); // (their vanilla scores, first and last seen)
 
 		db::setMetadata(c, db::kKeyScoresSeededAt, c.scalar("SELECT UTC_TIMESTAMP()"));
 		db::setMetadata(c, db::kKeyScoresFixture, fixtureCrc);

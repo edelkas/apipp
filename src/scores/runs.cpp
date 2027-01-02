@@ -5,6 +5,7 @@
 #include <zlib.h>
 
 #include "app/log.h"
+#include "db/player_stats.h"
 
 namespace scores {
 
@@ -35,18 +36,6 @@ std::string idList(const T& ids)
 }
 
 std::string orNull(const std::optional<int64_t>& v) { return v ? std::to_string(*v) : std::string("NULL"); }
-
-// Bytes as an SQL literal: X'0a1b...' (X'' for none).
-std::string hexLiteral(const std::string& bytes)
-{
-	static const char* const digits = "0123456789abcdef";
-	std::string out = "X'";
-	for (unsigned char c : bytes) {
-		out += digits[c >> 4];
-		out += digits[c & 15];
-	}
-	return out + "'";
-}
 
 bool inflate(const std::string& z, std::string& out)
 {
@@ -163,6 +152,8 @@ std::vector<uint32_t> Keeper::archive(Board board, const std::vector<NewRun>& ru
 		known.insert(static_cast<uint32_t>(std::stoul(*row[0])));
 	}
 	db::Transaction t(c_);
+	// One time for the batch: its runs' and their players' last seen.
+	const std::string now = db::utcNow(c_);
 	std::set<uint32_t> players;
 	std::string scoreRows;
 	std::vector<std::string> replayRows;
@@ -172,7 +163,7 @@ std::vector<uint32_t> Keeper::archive(Board board, const std::vector<NewRun>& ru
 		}
 		players.insert(r.playerId);
 		scoreRows += std::string(scoreRows.empty() ? "" : ",") + "(" + std::to_string(r.replayId) + "," +
-			std::to_string(r.playerId) + "," + std::to_string(r.boardId) + "," + orNull(r.ogScore) + ",UTC_TIMESTAMP())";
+			std::to_string(r.playerId) + "," + std::to_string(r.boardId) + "," + orNull(r.ogScore) + "," + c_.quote(now) + ")";
 		if (!r.replay.empty()) {
 			replayRows.push_back("(" + std::to_string(r.replayId) + "," + db::Connection::blob(r.replay) + ")");
 		}
@@ -195,6 +186,7 @@ std::vector<uint32_t> Keeper::archive(Board board, const std::vector<NewRun>& ru
 		}
 		stats.replays += static_cast<int>(c_.exec(sql));
 	}
+	db::notePlayerRuns(c_, players, now);
 	t.commit();
 	stats.archived += static_cast<int>(added.size());
 	return added;
@@ -286,7 +278,7 @@ bool Keeper::simulateBoard(Board board, uint32_t boardId, const std::vector<uint
 	}
 
 	db::Transaction t(c_);
-	std::set<uint32_t> unfoldedLevels;
+	std::set<uint32_t> unfoldedLevels, unfoldedPlayers;
 	for (Run& r : runs) {
 		const SimRun& s = r.result;
 		const bool win = s.simulated && s.status == "Win" && s.hasScore;
@@ -299,7 +291,7 @@ bool Keeper::simulateBoard(Board board, uint32_t boardId, const std::vector<uint
 			if (s.simulated) {
 				runParts(board, s, splits, partScores);
 			}
-			parts = ", splits = " + hexLiteral(packInts(splits)) + ", part_scores = " + hexLiteral(packInts(partScores));
+			parts = ", splits = " + db::Connection::blob(packInts(splits)) + ", part_scores = " + db::Connection::blob(packInts(partScores));
 			if (board == Board::Story) {
 				parts += ", deaths = " + (s.simulated && s.deaths >= 0 ? std::to_string(s.deaths) : std::string("NULL"));
 			}
@@ -323,9 +315,14 @@ bool Keeper::simulateBoard(Board board, uint32_t boardId, const std::vector<uint
 				s.simulated ? s.status.c_str() : s.error.c_str());
 		}
 		if (win && (board == Board::Episode || board == Board::Story)) {
+			const int before = stats.unfolded;
 			unfold(board, boardId, r.id, r.playerId, r.timestamp, engine, s, unfoldedLevels, stats);
+			if (stats.unfolded != before) {
+				unfoldedPlayers.insert(r.playerId); // (a level run: perhaps a level new to them)
+			}
 		}
 	}
+	db::notePlayerRuns(c_, unfoldedPlayers, "");
 	refreshBoard(board, boardId);
 	stats.boardsRanked++;
 	for (uint32_t level : unfoldedLevels) {

@@ -4,6 +4,7 @@
 #include <iterator>
 #include <vector>
 
+#include "db/player_stats.h"
 #include "db/gold.h"
 
 namespace db {
@@ -39,7 +40,12 @@ const char* const kTables[] = {
 	"CREATE TABLE IF NOT EXISTS players ("
 	" id INT UNSIGNED NOT NULL PRIMARY KEY,"
 	" name VARCHAR(64) NULL,"
-	" name_truncated BOOLEAN NOT NULL DEFAULT FALSE)",
+	" name_truncated BOOLEAN NOT NULL DEFAULT FALSE,"
+	// Kept from the runs (schema 12; db/player_stats.h): the campaign boards
+	// with a run of theirs, their earliest and latest run's timestamp.
+	" vanilla_scores INT UNSIGNED NOT NULL DEFAULT 0,"
+	" first_seen DATETIME NULL,"
+	" last_seen DATETIME NULL)",
 
 	// Names players had before, archived when they change. replaced_at: NULL
 	// when unknown (a name from a fixture; schema 3).
@@ -316,6 +322,13 @@ std::vector<std::vector<std::string>> upgradeSteps()
 			"+column story_scores part_scores VARBINARY(100) NULL",
 			"+column story_scores deaths INT UNSIGNED NULL",
 		},
+		{
+			// 11 -> 12: the players' figures for the players function.
+			"+column players vanilla_scores INT UNSIGNED NOT NULL DEFAULT 0",
+			"+column players first_seen DATETIME NULL",
+			"+column players last_seen DATETIME NULL",
+			"!fill-players",
+		},
 	};
 }
 
@@ -334,7 +347,8 @@ bool columnExists(Connection& c, const std::string& table, const std::string& na
 // An upgrade's statement. "+index TABLE NAME (COLUMNS)" adds an index and
 // "-index TABLE NAME" drops one, "+column TABLE NAME DEFINITION" adds a
 // column, each only when needed, so that a step that stopped part way can
-// run again; "!fill-gold" fills the boards' gold (db/gold.h); CREATE
+// run again; "!fill-gold" fills the boards' gold (db/gold.h), "!fill-players"
+// the players' figures (db/player_stats.h); CREATE
 // TABLE IF NOT EXISTS creates what is missing; anything else runs as it is.
 void runUpgradeStatement(Connection& c, const std::string& sql);
 
@@ -369,6 +383,10 @@ void runUpgradeStatement(Connection& c, const std::string& sql)
 	const bool add = sql.compare(0, 7, "+index ") == 0, drop = sql.compare(0, 7, "-index ") == 0;
 	if (sql == "!fill-gold") {
 		fillGold(c, true, true);
+		return;
+	}
+	if (sql == "!fill-players") {
+		recountPlayers(c);
 		return;
 	}
 	if (sql.compare(0, 8, "+column ") == 0) {

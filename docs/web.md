@@ -41,7 +41,9 @@ chain, and the key). There is no HTTP-to-HTTPS redirect.
 | `/spreads` | the spreads ([below](#the-spreads)); `?from=N`: from place N |
 | `/spreads/block?...&from=N&count=C` | a block of the spreads, for site.js |
 | `/levels`, `/episodes`, `/stories` | the campaign's lists ([below](#the-campaigns-lists)); `?mode=M&tab=N` |
-| `/userlevels`, `/players` | the bar's other functions: not there yet (a message) |
+| `/players` | the players ([below](#the-players)); `?sort=...&order=...&from=N` |
+| `/players/block?...&from=N&count=C` | a block of the players, for site.js |
+| `/userlevels` | the bar's other function: not there yet (a message) |
 | `/search` | the search ([below](#search)) |
 | `/random?in=levels\|userlevels\|players` | the search box's *random*: a redirect to a random one's page ([below](#search)) |
 | `/level/N`, `/episode/N`, `/story/N`, `/userlevel/N` | the board's page ([below](#the-boards-pages)); `?from=R`: the leaderboard at rank R |
@@ -504,13 +506,18 @@ Three boxes in the middle:
 
 | Box | |
 |---|---|
-| Player | ID, name ("not seen yet" for an id only the scores name), *blacklisted since* when they are, userlevels (a link: the search of their maps, `/search?in=userlevels&author=N`), vanilla scores (a link: the scores function's list of theirs, `/scores?player=N`, with `&blacklisted=1` for a blacklisted player), userlevel scores |
-| Highscoring | the official campaign's runs: 0th, top 5, 10, 20, 50, 100, 500, 1000, points, average rank; in columns by mode: solo (levels, episodes, all), coop (levels, episodes, all), hardcore (stories) |
+| Player | ID, name ("not seen yet" for an id only the scores name), *blacklisted since* when they are, userlevels (a link: the search of their maps, `/search?in=userlevels&author=N`), vanilla scores (their best runs, then by type a link to the scores function's list of them, `/scores?type=level&player=N&obsolete=0` and the episodes' and stories', with `&blacklisted=1` for a blacklisted player; the levels' as *N + M unfolded*), userlevel scores |
+| Highscoring | the official campaign's runs: 0th, top 5, 10, 20, 50, 100, 500, 1000, all (every ranked run), points, average rank; in columns by mode: solo (levels, episodes, all), coop (levels, episodes, all), hardcore (stories) |
 | Mapping | maps, first and last (name, a link, and the date), most favved (and its favs; the first published of those with the most), favs, average favs |
 
 The score counts are the player's runs not obsolete (their best on each
-board), ranked or not; the tops and the average count ranked ones (a
-blacklisted player's runs have no rank). Points: 20 for a 0th, 19 for a
+board), ranked or not; the tops, *all* and the average count ranked ones (a
+blacklisted player's runs have no rank, nor a run ngine could not score,
+so *all* can be below the vanilla scores). The scores function lists the
+runs sent to the server: a level's best that was unfolded from an episode
+or story run (an id from 2^32) is not among them, so the levels' link
+counts the others and the unfolded follow it, off `player_best_by_board`
+(which holds the id). Points: 20 for a 0th, 19 for a
 1st, down to 1 for a 19th. First and last go by id, the order the server
 published them in.
 
@@ -664,6 +671,48 @@ database, 204,688 ranked runs with ties (0th to 999,999th) 94 ms; a kept
 list 4-6 ms. In MySQL, `GROUP BY` over the same ranges took 0.6 s
 (without ties) and 3.7 s (with ties, before schema 10) on the test
 database.
+
+## The players
+
+The bar's *players*: every archived player (a row of `players`, 39,538 on
+the test database; those seen only as a map's author or a blacklist entry
+too): ID, name (a link to their page; *player N* until seen), scores
+(their vanilla scores, as on their page), first seen and last seen (their
+earliest and latest archived run's time, userlevel runs' included;
+*never* without runs). The header counts them. By ID at first, the
+newest first; a column's header sorts by it (`?sort=id|name|scores|first|last`,
+`&order=asc|desc`; a click on the current one turns the order; name at
+first ascending, the others descending); equal values go by ID the same
+way. Paged as the rankings are: the page has a block of 100, site.js asks
+`/players/block` for the others; `?from=N` starts at place N.
+
+The figures are kept on the players' rows ([database.md](database.md#players)),
+so a block is one `ORDER BY ... LIMIT 100 OFFSET N` over the 40,000 rows.
+Measured on the test database, every block of every sort against the
+same SQL: the first page 5-27 ms (101 ms cold), blocks 4-25 ms by ID (the
+primary key) and 23-70 ms by the others (a sort of the table each time).
+Indexes on the four columns (tried) made the first pages 8-9 ms but the
+deep blocks no faster (an offset still walks the index), so there are
+none.
+
+## Checked (0.20.0, 2027-01-02)
+
+The test database upgraded to schema 12 (5 s). Every player's
+`vanilla_scores`, `first_seen` and `last_seen` equal independent SQL over
+the four scores tables (39,538 players, 17,272 with runs, 1,690,727
+vanilla scores). `apipp_tests --players-check` (a scratch database only:
+its name on the command line must be the config's) archives runs through
+`scores::Keeper`: a new board counts one, a second run on it none, the
+times widen, a new player gets 1 and the run's time; then it takes them
+away. On the scratch database (schema 10 to 12): all five checks pass.
+
+The list: all seven sorts tried page by page equal `ORDER BY` in SQL
+(39,538 rows each). In Chrome: 1-20 of 39,538; six *next*s into fetched
+blocks (121-140, `?from=120`); *last* (39,521-39,538); the *scores* header
+(`?sort=scores&order=desc`, the mark on it). The player pages of the three
+with the most runs: each link's count equals what the scores function
+counts for it (levels 2,659, 2,598 and 1,932 beside 502, 240 and 917
+unfolded).
 
 ## Checked (0.19.0, 2027-01-01)
 

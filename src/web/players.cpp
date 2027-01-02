@@ -88,6 +88,9 @@ bool readPlayerSummary(db::Connection& c, uint32_t id, PlayerSummary& out)
 		out.campaign += out.levels[mode];
 		out.campaign += out.episodes[mode];
 	}
+	// (player_best_by_board holds the id, as every index does.)
+	out.unfoldedBest = number(c.query("SELECT COUNT(*) FROM level_scores WHERE player_id = " + n + " AND obsolete = 0 AND id >= "
+		"4294967296")[0][0]);
 	out.userlevelScores = number(c.query("SELECT COUNT(*) FROM userlevel_scores WHERE player_id = " + n +
 		" AND obsolete = 0")[0][0]);
 	// The maps: counted, their favs summed, the first and last (by id, the

@@ -19,6 +19,7 @@
 #include <utility>
 
 #include "app/log.h"
+#include "db/player_stats.h"
 #include "db/connection.h"
 #include "db/gold.h"
 #include "db/players.h"
@@ -743,6 +744,8 @@ int importDatabase(const Config& config, const std::string& path)
 		// those of maps it brought.
 		const uint64_t gold = db::fillGold(c, false, true);
 		APIPP_LOG_INFO("import: the gold of %llu maps filled", static_cast<unsigned long long>(gold));
+		// The players' vanilla scores, first and last seen, from the runs now there.
+		db::recountPlayers(c);
 		db::deleteMetadata(c, "import_unfinished");
 		db::setMetadata(c, "last_import_at", c.scalar("SELECT DATE_FORMAT(UTC_TIMESTAMP(), '%Y-%m-%d %H:%i:%s')"));
 		db::setMetadata(c, "last_import_source",

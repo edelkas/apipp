@@ -25,6 +25,7 @@
 #include "app/settings.h"
 #include "app/toml_edit.h"
 #include "db/gold.h"
+#include "db/player_stats.h"
 #include "db/players.h"
 #include "dump/dump.h"
 #include "fixtures/fixtures.h"
@@ -908,11 +909,11 @@ void testWeb()
 	CHECK(away && away->status == 303 && away->get_header_value("Location") == "/");
 	auto nope = client.Get("/config?palette=nope");
 	CHECK(nope && nope->status == 400 && nope->get_header_value("Set-Cookie").empty());
-	auto withCookie = client.Get("/players", httplib::Headers{{"Cookie", "x=1; palette=Classic"}});
-	CHECK(withCookie && withCookie->status == 200 && withCookie->body.find("players") != std::string::npos &&
+	auto withCookie = client.Get("/userlevels", httplib::Headers{{"Cookie", "x=1; palette=Classic"}});
+	CHECK(withCookie && withCookie->status == 200 && withCookie->body.find("userlevels") != std::string::npos &&
 		withCookie->body.find("/theme.css?p=" + std::to_string(classic) + "&amp;v=") != std::string::npos &&
 		withCookie->body.find("<option value=\"classic\" selected>") != std::string::npos &&
-		withCookie->body.find("name=\"back\" value=\"/players\"") != std::string::npos);
+		withCookie->body.find("name=\"back\" value=\"/userlevels\"") != std::string::npos);
 	// The palettes by name (case aside), the default first.
 	if (withCookie) {
 		std::vector<std::string> names;
@@ -973,6 +974,10 @@ void testWeb()
 		rankings->body.find("<form id=\"rankings\"") != std::string::npos);
 	// The campaign's lists and the spreads: no database, 503 with the form;
 	// on the bar.
+	auto noPlayers = client.Get("/players");
+	CHECK(noPlayers && noPlayers->status == 503 && noPlayers->body.find("The database is not available.") != std::string::npos);
+	auto badPlayers = client.Get("/players/block?sort=rank");
+	CHECK(badPlayers && badPlayers->status == 400);
 	auto noSpreads = client.Get("/spreads");
 	CHECK(noSpreads && noSpreads->status == 503 && noSpreads->body.find("<form id=\"spreads\" action=\"/spreads\"") !=
 		std::string::npos);
@@ -1216,6 +1221,56 @@ void testBoardPage()
 		uh.find("class=\"nav\"") == std::string::npos);
 }
 
+// The players function: its parameters, its page and blocks.
+void testPlayerList()
+{
+	web::PlayerListQuery q;
+	std::string error;
+	using P = std::multimap<std::string, std::string>;
+	CHECK(web::parsePlayerListQuery(P{{"from", "300"}}, q, error) && q.sort == web::PlayerSort::Id && q.descending &&
+		web::playerListQueryString(q) == "sort=id&order=desc");
+	CHECK(web::parsePlayerListQuery(P{{"sort", "name"}}, q, error) && q.sort == web::PlayerSort::Name && !q.descending);
+	CHECK(web::parsePlayerListQuery(P{{"sort", "last"}}, q, error) && q.sort == web::PlayerSort::Last && q.descending);
+	CHECK(web::parsePlayerListQuery(P{{"sort", "scores"}, {"order", "asc"}}, q, error) && q.sort == web::PlayerSort::Scores &&
+		!q.descending && web::playerListQueryString(q) == "sort=scores&order=asc");
+	CHECK(!web::parsePlayerListQuery(P{{"sort", "rank"}}, q, error) && !error.empty());
+	CHECK(!web::parsePlayerListQuery(P{{"order", "up"}}, q, error));
+
+	web::Site site;
+	web::SideData side;
+	std::vector<web::PlayerRow> rows(2);
+	rows[0].id = 9;
+	rows[0].name = "p<9>";
+	rows[0].scores = 12345;
+	rows[0].first = "2026-12-28 02:05";
+	rows[0].last = "2026-12-31 10:00";
+	rows[1].id = 4;
+	q = web::PlayerListQuery();
+	const std::string html = web::renderPage(site, web::playersListPage(site, side, q, "", &rows, 250, 100, 105, 20));
+	CHECK(html.find("<a href=\"/players\" class=\"current\">") != std::string::npos &&
+		html.find("<table class=\"box results board players\" id=\"players-list\">") != std::string::npos &&
+		html.find("<th colspan=\"5\">Players: 250</th>") != std::string::npos);
+	CHECK(html.find("data-src=\"/players/block?sort=id&amp;order=desc\" data-total=\"250\" data-from=\"100\" data-start=\"105\" "
+		"data-block=\"100\" data-page=\"20\">") != std::string::npos);
+	// The headers: the current one's order turned, the others' own.
+	CHECK(html.find("<th class=\"n desc\"><a href=\"/players?sort=id&amp;order=asc\">ID</a></th><th><a href=\"/players?sort=name&amp;"
+		"order=asc\">name</a></th><th class=\"n\"><a href=\"/players?sort=scores&amp;order=desc\">scores</a></th><th><a href=\""
+		"/players?sort=first&amp;order=desc\">first seen</a></th>") != std::string::npos);
+	CHECK(html.find("<tr data-rank=\"100\"><td class=\"n\">9</td><td><a href=\"/player/9\">p&lt;9&gt;</a></td><td class=\"n\">"
+		"12,345</td><td class=\"nowrap\" title=\"2026-12-28 02:05 UTC\">2026-12-28</td>") != std::string::npos);
+	CHECK(html.find("<tr data-rank=\"101\"><td class=\"n\">4</td>") != std::string::npos &&
+		html.find("<td class=\"dim\">never</td><td class=\"dim\">never</td></tr>") != std::string::npos);
+	CHECK(html.find("<a href=\"/players?sort=id&amp;order=desc&amp;from=200\">next</a>") != std::string::npos);
+	q.sort = web::PlayerSort::Name;
+	q.descending = false;
+	CHECK(web::renderPage(site, web::playersListPage(site, side, q, "", &rows, 250, 0, 0, 20)).find(
+		"<th class=\"asc\"><a href=\"/players?sort=name&amp;order=desc\">name</a></th>") != std::string::npos);
+	const std::string block = web::playersBlock(rows, 250, 100);
+	CHECK(block.find("<table data-total=\"250\" data-from=\"100\">") == 0 && block.find("<tr data-rank=\"101\">") != std::string::npos);
+	const web::Page wrong = web::playersListPage(site, side, q, "The order is asc or desc.", nullptr, 0, 0, 0, 20);
+	CHECK(wrong.status == 400);
+}
+
 // A player's page, rendered from its figures.
 void testPlayerPage()
 {
@@ -1248,7 +1303,18 @@ void testPlayerPage()
 	const std::string html = web::renderPage(site, web::playerPage(site, side, p));
 	CHECK(html.find("<title>API++ :: a &lt;name&gt;</title>") != std::string::npos && html.find("Player a &lt;name&gt;") != std::string::npos);
 	CHECK(html.find("<a href=\"/search?in=userlevels&amp;author=42\">3</a>") != std::string::npos &&
-		html.find("<a href=\"/scores?player=42\">30</a>") != std::string::npos && html.find("1,234") != std::string::npos);
+		html.find("1,234") != std::string::npos);
+	// The vanilla scores: the best runs, by type in the scores function.
+	CHECK(html.find("<td class=\"label\">vanilla scores</td><td>30 <span class=\"dim\">(best runs: levels</span> <a href=\""
+		"/scores?type=level&amp;player=42&amp;obsolete=0\">20</a><span class=\"dim\">, episodes</span> <a href=\"/scores?type="
+		"episode&amp;player=42&amp;obsolete=0\">10</a><span class=\"dim\">, stories</span> <a href=\"/scores?type=story&amp;"
+		"player=42&amp;obsolete=0\">0</a><span class=\"dim\">)</span></td>") != std::string::npos);
+	{
+		web::PlayerSummary q = p;
+		q.unfoldedBest = 7;
+		CHECK(web::renderPage(site, web::playerPage(site, side, q)).find("obsolete=0\">13</a> <span class=\"dim\" title=\"level "
+			"runs unfolded from their episode and story runs\">+ 7 unfolded</span><span class=\"dim\">, episodes") != std::string::npos);
+	}
 	// The highscores by mode: solo (levels, episodes, all), co-op (the
 	// same), hardcore (stories).
 	CHECK(html.find("<th class=\"group\" colspan=\"3\">solo</th><th class=\"group\" colspan=\"3\">coop</th>"
@@ -1262,7 +1328,9 @@ void testPlayerPage()
 	};
 	const std::string dimNone = "<span class=\"dim\">none</span>";
 	CHECK(html.find("<td class=\"label\">0th</td>" + cells({"1", "1", "2", "1", "0", "1", "0"}) + "</tr>") != std::string::npos);
-	CHECK(html.find("<td class=\"label\">top 1000</td>" + cells({"4", "4", "8", "4", "0", "4", "0"})) != std::string::npos &&
+	CHECK(html.find("<td class=\"label\">top 1000</td>" + cells({"4", "4", "8", "4", "0", "4", "0"}) + "</tr>\n<tr><td "
+		"class=\"label\">all</td>" + cells({"4", "4", "8", "4", "0", "4", "0"}) + "</tr>\n<tr><td class=\"label\">points") !=
+		std::string::npos &&
 		html.find("<td class=\"label\">points</td>" + cells({"25", "25", "50", "25", "0", "25", "0"})) != std::string::npos);
 	CHECK(html.find("<td class=\"label\">average rank</td>" + cells({"7.50", "7.50", "7.50", "7.50", dimNone, "7.50", dimNone})) !=
 		std::string::npos);
@@ -2364,6 +2432,83 @@ int main(int argc, char** argv)
 		}
 		return 0;
 	}
+	if (argc == 4 && std::strcmp(argv[1], "--players-check") == 0) {
+		// A manual check of the players' figures as runs are archived
+		// (db/player_stats.h), on a scratch database only: it must be the
+		// config's and named on the command line. Archives runs through
+		// scores::Keeper, checks, then takes them away again.
+		app::Config config;
+		std::string error;
+		if (!app::loadConfig(argv[2], config, error) || config.database.database != argv[3]) {
+			std::printf("%s\n", error.empty() ? "the database named is not the config's" : error.c_str());
+			return 1;
+		}
+		db::ConnectOptions o;
+		o.host = config.database.host;
+		o.port = config.database.port;
+		o.socket = config.database.socket;
+		o.user = config.database.user;
+		o.password = config.database.password;
+		o.database = config.database.database;
+		db::Connection c;
+		try {
+		c.connect(o);
+		auto row = [&c](const std::string& id) {
+			const db::Row r = c.query("SELECT vanilla_scores, IFNULL(DATE_FORMAT(first_seen, '%Y-%m-%d %H:%i:%s'), ''), "
+				"IFNULL(DATE_FORMAT(last_seen, '%Y-%m-%d %H:%i:%s'), '') FROM players WHERE id = " + id).at(0);
+			return std::vector<std::string>{*r[0], *r[1], *r[2]};
+		};
+		// A player with runs, and a level they have none on.
+		const std::string player = c.scalar("SELECT id FROM players WHERE vanilla_scores > 0 AND first_seen IS NOT NULL ORDER BY vanilla_scores, id LIMIT 1");
+		const std::string level = player.empty() ? std::string() : c.scalar("SELECT MIN(id) FROM levels WHERE id NOT IN "
+			"(SELECT level_id FROM level_scores WHERE player_id = " + player + ")");
+		if (player.empty() || level.empty()) {
+			std::printf("no player with runs, or none with a level free\n");
+			return 1;
+		}
+		const std::string fresh = c.scalar("SELECT MAX(id) + 1 FROM players");
+		const uint32_t run = static_cast<uint32_t>(std::stoul(c.scalar("SELECT GREATEST(MAX(id), 3000000000) + 1 FROM level_scores "
+			"WHERE id < 1000000000000")));
+		const std::vector<std::string> before = row(player);
+		scores::Keeper keeper(c, scores::Ngine(""));
+		scores::Stats stats;
+		auto add = [&](uint32_t id, const std::string& who) {
+			scores::NewRun r;
+			r.replayId = id;
+			r.playerId = static_cast<uint32_t>(std::stoul(who));
+			r.boardId = static_cast<uint32_t>(std::stoul(level));
+			keeper.archive(scores::Board::Level, {r}, stats);
+			return c.scalar("SELECT DATE_FORMAT(`timestamp`, '%Y-%m-%d %H:%i:%s') FROM level_scores WHERE id = " + std::to_string(id));
+		};
+		int failed = 0;
+		auto check = [&failed](bool ok, const char* what) {
+			std::printf("%s %s\n", ok ? "ok  " : "FAIL", what);
+			failed += ok ? 0 : 1;
+		};
+		const std::string t1 = add(run, player);
+		const std::vector<std::string> a = row(player);
+		check(std::stoull(a[0]) == std::stoull(before[0]) + 1, "a run on a new board: vanilla + 1");
+		check(a[1] == before[1] && a[2] == t1 && t1 >= before[2], "first seen kept, last seen the run's time");
+		add(run + 1, player);
+		check(row(player)[0] == a[0], "a second run on that board: vanilla the same");
+		const std::string t3 = add(run + 2, fresh);
+		const std::vector<std::string> f = row(fresh);
+		check(f[0] == "1" && f[1] == t3 && f[2] == t3, "a new player: vanilla 1, first and last seen the run's time");
+		// Back as it was.
+		c.exec("DELETE FROM level_scores WHERE id IN (" + std::to_string(run) + "," + std::to_string(run + 1) + "," +
+			std::to_string(run + 2) + ")");
+		c.exec("DELETE FROM players WHERE id = " + fresh);
+		db::notePlayerRuns(c, {static_cast<uint32_t>(std::stoul(player))}, "");
+		c.exec("UPDATE players SET first_seen = " + (before[1].empty() ? std::string("NULL") : c.quote(before[1])) +
+			", last_seen = " + (before[2].empty() ? std::string("NULL") : c.quote(before[2])) + " WHERE id = " + player);
+		check(row(player) == before, "the player as before");
+		std::printf("player %s, level %s, runs %u..%u: %d failed\n", player.c_str(), level.c_str(), run, run + 2, failed);
+		return failed == 0 ? 0 : 1;
+		} catch (const std::exception& e) {
+			std::printf("players check: %s\n", e.what());
+			return 1;
+		}
+	}
 	if (argc == 5 && std::strcmp(argv[1], "--serve") == 0) {
 		// For live checks of the pages: the web server alone on a config's
 		// database (no pipeline, no Steam), on 127.0.0.1:PORT for SECONDS.
@@ -2414,6 +2559,7 @@ int main(int argc, char** argv)
 	testMap();
 	testBoardPage();
 	testPlayerPage();
+	testPlayerList();
 	testScoresPage();
 	testReplay();
 	testScorePage();

@@ -15,6 +15,7 @@
 #include "web/campaign.h"
 #include "web/spreads.h"
 #include "web/players.h"
+#include "web/playerlist.h"
 #include "web/rankings.h"
 #include "web/score.h"
 #include "web/scorelist.h"
@@ -137,6 +138,14 @@ std::string scoresBlock(const ScoreBlock& block, scores::Board board);
 // sorted and paged in the browser.
 Page campaignPage(const Site& site, const SideData& data, const CampaignQuery& query, const std::string& error,
 	const std::vector<std::pair<int, int>>& pairs, const std::vector<CampaignBoard>* boards, int pageSize);
+// The players function: the list from place `from` (a block; site.js pages
+// the rest: start, the place asked for), sorted as `q` says; with none
+// (`rows` null), the error.
+const unsigned kPlayerBlock = 100;
+Page playersListPage(const Site& site, const SideData& data, const PlayerListQuery& q, const std::string& error,
+	const std::vector<PlayerRow>* rows, uint64_t total, uint64_t from, uint64_t start, int pageSize);
+// A block of the list, for site.js.
+std::string playersBlock(const std::vector<PlayerRow>& rows, uint64_t total, uint64_t from);
 // The spreads function: the form (the types' (mode, tab) `pairs`), then the
 // spreads from place `from` (a block; site.js pages the rest: start, the
 // place asked for), or the error.

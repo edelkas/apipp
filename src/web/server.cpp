@@ -388,7 +388,7 @@ void WebServer::routes()
 	});
 	for (const Function& f : functions()) {
 		const std::string path = f.path;
-		if (path == "/scores" || path == "/rankings" || path == "/spreads" || path == "/levels" || path == "/episodes" || path == "/stories") {
+		if (path == "/scores" || path == "/rankings" || path == "/spreads" || path == "/players" || path == "/levels" || path == "/episodes" || path == "/stories") {
 			continue; // (below)
 		}
 		s.Get(path, [this, page, path](const httplib::Request& req, httplib::Response& res) {
@@ -910,6 +910,75 @@ void WebServer::routes()
 		}
 		res.set_header("Cache-Control", "no-cache");
 		res.set_content(spreadsBlock(*list, from, count), kHtml);
+	});
+	// The players: the list from place `from` (?from=N, floored to a block;
+	// ?sort=...&order=...), a block of it for site.js.
+	s.Get("/players", [this, page](const httplib::Request& req, httplib::Response& res) {
+		const std::shared_ptr<const Look> look = this->look();
+		const Site site = siteFor(req, *look);
+		PlayerListQuery query;
+		std::string error;
+		if (!parsePlayerListQuery(paramsOf(req), query, error)) {
+			page(res, site, playersListPage(site, side(), query, error, nullptr, 0, 0, 0, look->web.searchPage));
+			return;
+		}
+		if (pool_ == nullptr) {
+			Page p = playersListPage(site, side(), query, "The database is not available.", nullptr, 0, 0, 0, look->web.searchPage);
+			p.status = 503;
+			page(res, site, p);
+			return;
+		}
+		const uint64_t start = numberParam(req, "from", 0, 0xffffffffULL);
+		uint64_t from = start / kPlayerBlock * kPlayerBlock, total = 0;
+		std::vector<PlayerRow> rows;
+		try {
+			pool_->run([&](db::Connection& c) {
+				rows = readPlayerList(c, query, from, kPlayerBlock, total);
+				if (rows.empty() && total > 0 && from >= total) {
+					from = (total - 1) / kPlayerBlock * kPlayerBlock; // (past the end: the last block)
+					rows = readPlayerList(c, query, from, kPlayerBlock, total);
+				}
+				return true;
+			});
+		} catch (const db::Error& e) {
+			APIPP_LOG_WARNING("web: players: %s", e.what());
+			Page p = playersListPage(site, side(), query, "The database failed (logged). Try again later.", nullptr, 0, 0, 0,
+				look->web.searchPage);
+			p.status = 503;
+			page(res, site, p);
+			return;
+		}
+		page(res, site, playersListPage(site, side(), query, "", &rows, total, from,
+			std::min(start, std::max<uint64_t>(total, 1) - 1), look->web.searchPage));
+	});
+	s.Get("/players/block", [this](const httplib::Request& req, httplib::Response& res) {
+		auto text = [&res](int status, const std::string& t) {
+			res.status = status;
+			res.set_content(t + "\n", "text/plain; charset=utf-8");
+		};
+		PlayerListQuery query;
+		std::string error;
+		if (!parsePlayerListQuery(paramsOf(req), query, error)) {
+			text(400, error);
+			return;
+		}
+		if (pool_ == nullptr) {
+			text(503, "the database is not available");
+			return;
+		}
+		const uint64_t from = numberParam(req, "from", 0, 0xffffffffULL);
+		const unsigned count = static_cast<unsigned>(std::max<uint64_t>(1, numberParam(req, "count", kPlayerBlock, kPlayerBlock)));
+		uint64_t total = 0;
+		std::vector<PlayerRow> rows;
+		try {
+			rows = pool_->run([&](db::Connection& c) { return readPlayerList(c, query, from, count, total); });
+		} catch (const db::Error& e) {
+			APIPP_LOG_WARNING("web: players block: %s", e.what());
+			text(503, "the database failed (logged)");
+			return;
+		}
+		res.set_header("Cache-Control", "no-cache");
+		res.set_content(playersBlock(rows, total, from), kHtml);
 	});
 	// A player's scores: the scores function's, by them.
 	s.Get("/player/(\\d{1,10})/scores", [](const httplib::Request& req, httplib::Response& res) {
