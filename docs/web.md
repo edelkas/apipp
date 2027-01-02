@@ -43,7 +43,8 @@ chain, and the key). There is no HTTP-to-HTTPS redirect.
 | `/levels`, `/episodes`, `/stories` | the campaign's lists ([below](#the-campaigns-lists)); `?mode=M&tab=N` |
 | `/players` | the players ([below](#the-players)); `?sort=...&order=...&from=N` |
 | `/players/block?...&from=N&count=C` | a block of the players, for site.js |
-| `/userlevels` | the bar's other function: not there yet (a message) |
+| `/userlevels` | the userlevels ([below](#the-userlevels)); `?sort=...&order=...&from=N` |
+| `/userlevels/block?...&from=N&count=C` | a block of the userlevels, for site.js |
 | `/search` | the search ([below](#search)) |
 | `/random?in=levels\|userlevels\|players` | the search box's *random*: a redirect to a random one's page ([below](#search)) |
 | `/level/N`, `/episode/N`, `/story/N`, `/userlevel/N` | the board's page ([below](#the-boards-pages)); `?from=R`: the leaderboard at rank R |
@@ -506,9 +507,9 @@ Three boxes in the middle:
 
 | Box | |
 |---|---|
-| Player | ID, name ("not seen yet" for an id only the scores name), *blacklisted since* when they are, userlevels (a link: the search of their maps, `/search?in=userlevels&author=N`), vanilla scores (their best runs, then by type a link to the scores function's list of them, `/scores?type=level&player=N&obsolete=0` and the episodes' and stories', with `&blacklisted=1` for a blacklisted player; the levels' as *N + M unfolded*), userlevel scores |
+| Player | ID (signed, as the server means it: 4294967295 is -1), name ("not seen yet" for an id only the scores name), *blacklisted since* when they are, userlevels (a link: the search of their maps, `/search?in=userlevels&author=N`), vanilla scores (their best runs, then by type a link to the scores function's list of them, `/scores?type=level&player=N&obsolete=0` and the episodes' and stories', with `&blacklisted=1` for a blacklisted player; the levels' as *N + M unfolded*), userlevel scores |
 | Highscoring | the official campaign's runs: 0th, top 5, 10, 20, 50, 100, 500, 1000, all (every ranked run), points, average rank; in columns by mode: solo (levels, episodes, all), coop (levels, episodes, all), hardcore (stories) |
-| Mapping | maps, first and last (name, a link, and the date), most favved (and its favs; the first published of those with the most), favs, average favs |
+| Mapping | maps (a link to them in the search, as the Player box's userlevels), first and last (name, a link, and the date), most favved (and its favs; the first published of those with the most), favs, average favs |
 
 The score counts are the player's runs not obsolete (their best on each
 board), ranked or not; the tops, *all* and the average count ranked ones (a
@@ -617,7 +618,7 @@ rates from the game's `npp.vars`):
 |---|---|---|
 | floor guard | waits 1.5-7 s (1-4 s at first), then charges 2-7 tiles left or right (within the bar) at 24/7 px a tick and stops dead; its eye, a capsule, stretches where it goes | `EntityFloorGuard`: charges at a ninja level with it, stops at a wall; the eye at `anim_floor_guard_eye_move_rate` (16/s), back at half |
 | zap drone | 8/7 px a tick along the lane, the frame always on the same side, clockwise or not (at random), from a random place; at a corner the rest of its step goes the new way; its body turns at 12/s towards its heading | `EntityDroneZap`, a drone that turns one way first (`DRONE_MOVELIST`); `updateTurn` at `anim_drone_turn_rate` |
-| deathball | after the pointer: 0.04 px a tick² towards it, speed eased towards 0.85 (it settles at 1.21 while steering), 0.95 a tick slower without one (the pointer out of the window); it bounces off the window's edges (twice as hard above 1.35 a tick); its rings spin faster the nearer it is | `EntityBat`, after the nearest ninja, off the level's tiles; `anim_bat_mid_rot_rate` 3.25, `anim_bat_out_rot_rate` -5.3333 |
+| deathball | after the pointer: 0.04 px a tick² towards it, speed eased towards 0.85 (it settles at 1.21 while steering), 0.95 a tick slower without one (the pointer out of the window); it stays inside the frame (the body's padding box: the pointer on the frame or past it draws it to the edge), bouncing off it (twice as hard above 1.35 a tick); its rings spin faster the nearer it is | `EntityBat`, after the nearest ninja, off the level's tiles; `anim_bat_mid_rot_rate` 3.25, `anim_bat_out_rot_rate` -5.3333 |
 
 *Static*: the same, placed at random (the deathball on the page's first
 screen) and left there. *None*: no decor, the pages as before 0.21.0.
@@ -723,7 +724,8 @@ database.
 
 The bar's *players*: every archived player (a row of `players`, 39,538 on
 the test database; those seen only as a map's author or a blacklist entry
-too): ID, name (a link to their page; *player N* until seen), scores
+too): ID (signed, as on their page: the server's -1, the author of maps
+with none, not 4294967295), name (a link to their page; *player N* until seen), scores
 (their vanilla scores, as on their page; a link to their best runs in the
 scores function, `/scores?player=N&obsolete=0`, levels first, the others
 by its type), userlevel scores (the scores function has no userlevels: no
@@ -734,7 +736,7 @@ included; *never* with neither). A count of 0 links nowhere. The header counts t
 newest first; a column's header sorts by it (`?sort=id|name|scores|userlevel_scores|maps|first|last`,
 `&order=asc|desc`; a click on the current one turns the order; name at
 first ascending, the others descending); equal values go by ID the same
-way. Paged as the rankings are: the page has a block of 100, site.js asks
+way (the IDs signed: -1 last by ID, descending). Paged as the rankings are: the page has a block of 100, site.js asks
 `/players/block` for the others; `?from=N` starts at place N.
 
 The figures are kept on the players' rows ([database.md](database.md#players)),
@@ -744,7 +746,39 @@ same SQL: the first page 5-27 ms (101 ms cold), blocks 4-25 ms by ID (the
 primary key) and 23-70 ms by the others (a sort of the table each time).
 Indexes on the four columns (tried) made the first pages 8-9 ms but the
 deep blocks no faster (an offset still walks the index), so there are
-none.
+none. Sorting by the signed ID costs the primary key's order: blocks by
+ID 28-59 ms since 0.22.0.
+
+## The userlevels
+
+The bar's *userlevels*: every published userlevel the database has (a row
+of `userlevels`, 125,175 on the test database): ID, mode, name (a link to
+its page), author (a link to their maps in the search,
+`/search?in=userlevels&author=N`; *player N* until seen), favs, scores
+(the runs on its board, as its page counts them), gold (the most on its
+map; `-` without its map) and date (published). The header counts them.
+By ID at first, the newest first; the headers sort as the players' do
+(`?sort=id|mode|name|author|favs|scores|gold|date&order=asc|desc`; mode,
+name and author at first ascending, the others descending; by author,
+their names, those not seen yet last), equal values by ID. Paged the
+same way (`/userlevels/block`).
+
+A sort of the 125,000 rows takes 0.1-0.5 s (by author, a join with
+`players`), too long for each block: the server keeps each order's ids
+(`web::UserlevelOrder`, 0.5 MB) `[web] rankings_refresh` seconds, as a
+ranking, and a block is a slice of them read by primary key. Measured on
+the test database, all 1,252 blocks of each of 11 orders against the
+same SQL: the first page 44-237 ms (the order read), every block after 2-4
+ms. A map published meanwhile shows when the order is read again.
+## Checked (0.22.0, 2027-01-02)
+
+The userlevels: every order as above, row by row; in Chrome, the headers,
+the links, six *next*s into fetched blocks, the author sort. The
+deathball: the pointer at the window's bottom-left corner, outside the
+frame: it came to rest at (8, 828) in the body's 1232 x 836 padding box,
+its radius off both walls; then on to the pointer at the top right. The
+player 4294967295's page: ID -1, maps linking to their 256 maps; the
+players by ID ascending start at -1. No console message.
 
 ## Checked (0.21.0, 2027-01-02)
 

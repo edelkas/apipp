@@ -768,9 +768,10 @@
 
 		// EntityBat: steers at 0.04 a tick towards its target (here the
 		// pointer), easing down to 0.85 a tick; without one it slows (0.95 a
-		// tick). It bounces off the window's edges as off the level (twice
-		// as hard above 1.35), and its rings spin faster the nearer the
-		// target (anim_bat_mid_rot_rate 3.25, anim_bat_out_rot_rate -5.3333).
+		// tick). It stays inside the frame (the body's padding box), bouncing
+		// off it as off the level (twice as hard above 1.35), and its rings
+		// spin faster the nearer the target (anim_bat_mid_rot_rate 3.25,
+		// anim_bat_out_rot_rate -5.3333).
 		function deathball(el) {
 			var RADIUS = 8;
 			var rings = el.children; // the sheet's: the core, the middle ring, the outer ring
@@ -779,32 +780,34 @@
 			var vx = 0;
 			var vy = 0;
 			var spin = 0;
-			var target = null;
-			var x;
-			var y;
+			var pointer = null; // in the window's coordinates (the body's move as it scrolls)
+			// The body's padding box, where the ball is, in the window.
+			function origin() {
+				var r = body.getBoundingClientRect();
+				return {x: r.left + body.clientLeft, y: r.top + body.clientTop};
+			}
+			// At first somewhere on the screen, inside the frame.
+			var o = origin();
+			var x = between(Math.max(RADIUS, RADIUS - o.x), Math.min(body.clientWidth, window.innerWidth - o.x) - RADIUS);
+			var y = between(Math.max(RADIUS, RADIUS - o.y), Math.min(body.clientHeight, window.innerHeight - o.y) - RADIUS);
 			if (moving) {
-				x = between(RADIUS, window.innerWidth - RADIUS);
-				y = between(RADIUS, window.innerHeight - RADIUS);
 				document.addEventListener('pointermove', function (e) {
-					target = {x: e.clientX, y: e.clientY};
+					pointer = {x: e.clientX, y: e.clientY};
 				}, {passive: true});
 				document.addEventListener('mouseout', function (e) {
 					if (!e.relatedTarget) {
-						target = null; // (out of the window)
+						pointer = null; // (out of the window)
 					}
 				});
 				window.addEventListener('blur', function () {
-					target = null;
+					pointer = null;
 				});
-			} else {
-				// Still: somewhere on the page's first screen.
-				var top = body.getBoundingClientRect().top + body.clientTop;
-				x = between(RADIUS, body.clientWidth - RADIUS);
-				y = between(RADIUS, Math.min(body.clientHeight, window.innerHeight - top) - RADIUS);
 			}
 			el.style.visibility = 'visible';
 			return {
 				tick: function () {
+					var o = pointer ? origin() : null;
+					var target = pointer ? {x: pointer.x - o.x, y: pointer.y - o.y} : null;
 					if (target) {
 						var dx = target.x - x;
 						var dy = target.y - y;
@@ -829,8 +832,8 @@
 					}
 					x += vx;
 					y += vy;
-					var w = document.documentElement.clientWidth;
-					var h = document.documentElement.clientHeight;
+					var w = body.clientWidth;
+					var h = body.clientHeight;
 					var nx = 0;
 					var ny = 0;
 					if (x < RADIUS) {
@@ -949,6 +952,7 @@
 	setUpBoard(document.getElementById('ranking'));
 	setUpBoard(document.getElementById('spreads-list'));
 	setUpBoard(document.getElementById('players-list'));
+	setUpBoard(document.getElementById('userlevels-list'));
 	setUpRankingsForm();
 	setUpScoresForm();
 	setUpScores();

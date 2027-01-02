@@ -52,10 +52,11 @@ official server's data. Work in progress. So far:
   story run's level scores, splits and deaths; a random level, userlevel or
   player from the search box; every archived player with their vanilla
   and userlevel scores, maps, and when first and last seen, sorted by any
-  of them; a palette per visitor; a frame of tiles around it all; the
-  game's entities as decor (a floor guard on the top bar, a zap drone in
-  the frame, a deathball after the pointer, moving as in the game). The userlevels
-  function comes next.
+  of them; every userlevel with its author, favs, scores and gold, sorted
+  by any column; a palette per visitor; a frame of tiles around it all;
+  the game's entities as decor (a floor guard on the top bar, a zap drone
+  and a deathball after the pointer inside the frame, moving as in the
+  game). Every function of the top bar is there.
 - **Settings from the command line** (`apipp config`, docs/config.md): any
   setting shown or changed in the file, its comments kept; at `start`'s
   prompt the live ones (intervals, log levels, most of the web pages')

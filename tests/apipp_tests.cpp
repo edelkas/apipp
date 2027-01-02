@@ -943,11 +943,11 @@ void testWeb()
 	CHECK(web::cookieDecor("decor=none") == web::Decor::None && web::cookieDecor("decor=static") == web::Decor::Static &&
 		web::cookieDecor("decor=odd") == web::Decor::Dynamic && web::cookieDecor("") == web::Decor::Dynamic &&
 		web::cookieValue("a=1; b=x%20y", "b") == "x y" && web::cookieValue("ab=1", "b").empty());
-	auto withCookie = client.Get("/userlevels", httplib::Headers{{"Cookie", "x=1; palette=Classic"}});
+	auto withCookie = client.Get("/", httplib::Headers{{"Cookie", "x=1; palette=Classic"}});
 	CHECK(withCookie && withCookie->status == 200 && withCookie->body.find("userlevels") != std::string::npos &&
 		withCookie->body.find("/theme.css?p=" + std::to_string(classic) + "&amp;v=") != std::string::npos &&
 		withCookie->body.find("<option value=\"classic\" selected>") != std::string::npos &&
-		withCookie->body.find("name=\"back\" value=\"/userlevels\"") != std::string::npos);
+		withCookie->body.find("name=\"back\" value=\"/\"") != std::string::npos);
 	// The palettes by name (case aside), the default first.
 	if (withCookie) {
 		std::vector<std::string> names;
@@ -1043,8 +1043,14 @@ void testWeb()
 	CHECK(badRandom && badRandom->status == 400 && badRandom->body.find("A random level, userlevel or player.") != std::string::npos);
 	CHECK(badRandom->body.find("<button type=\"submit\" formaction=\"/random\" formnovalidate title=\"a random one\">random"
 		"</button></form>") != std::string::npos);
-	auto placeholder = client.Get("/userlevels");
-	CHECK(placeholder && placeholder->status == 200 && placeholder->body.find("Not available yet") != std::string::npos);
+	auto noUserlevels = client.Get("/userlevels");
+	CHECK(noUserlevels && noUserlevels->status == 503 && noUserlevels->body.find("The database is not available.") != std::string::npos &&
+		noUserlevels->body.find("<a href=\"/userlevels\" class=\"current\">") != std::string::npos);
+	auto badUserlevels = client.Get("/userlevels?sort=size");
+	CHECK(badUserlevels && badUserlevels->status == 400 &&
+		badUserlevels->body.find("The list sorts by id, mode, name, author, favs, scores, gold or date.") != std::string::npos);
+	auto badUserlevelBlock = client.Get("/userlevels/block?order=up");
+	CHECK(badUserlevelBlock && badUserlevelBlock->status == 400);
 	auto scores = client.Get("/scores");
 	CHECK(scores && scores->status == 503 && scores->body.find("<a href=\"/scores\" class=\"current\">") != std::string::npos &&
 		scores->body.find("<form id=\"scores\"") != std::string::npos);
@@ -1293,6 +1299,21 @@ void testPlayerList()
 	rows[0].last = "2026-12-31 10:00";
 	rows[1].id = 4;
 	q = web::PlayerListQuery();
+	// The ids as the server means them (signed): -1 the last by id.
+	{
+		std::vector<web::PlayerRow> minus(1);
+		minus[0].id = 4294967295u;
+		minus[0].name = "x";
+		CHECK(web::playersBlock(minus, 1, 0).find("<td class=\"n\">-1</td><td><a href=\"/player/4294967295\">x</a>") !=
+			std::string::npos);
+		CHECK(web::signedId(4294967295u) == "-1" && web::signedId(7) == "7" && web::signedId(2147483648u) == "-2147483648");
+		CHECK(web::listOrderSql(web::playerListColumns(), web::playerListOrder(q), "p.id") ==
+			"-(p.id >= 2147483648) DESC, p.id DESC");
+		web::PlayerListQuery byName;
+		byName.sort = web::PlayerSort::Name;
+		byName.descending = false;
+		CHECK(web::listOrderSql(web::playerListColumns(), web::playerListOrder(byName), "p.id") == "p.name ASC, p.id ASC");
+	}
 	const std::string html = web::renderPage(site, web::playersListPage(site, side, q, "", &rows, 250, 100, 105, 20));
 	CHECK(html.find("<a href=\"/players\" class=\"current\">") != std::string::npos &&
 		html.find("<table class=\"box results board players\" id=\"players-list\">") != std::string::npos &&
@@ -1327,6 +1348,59 @@ void testPlayerList()
 	CHECK(block.find("<table data-total=\"250\" data-from=\"100\">") == 0 && block.find("<tr data-rank=\"101\">") != std::string::npos);
 	const web::Page wrong = web::playersListPage(site, side, q, "The order is asc or desc.", nullptr, 0, 0, 0, 20);
 	CHECK(wrong.status == 400);
+}
+
+// The userlevels function: its order, its page and blocks.
+void testUserlevelList()
+{
+	using P = std::multimap<std::string, std::string>;
+	web::ListOrder o;
+	std::string error;
+	const auto& cols = web::userlevelListColumns();
+	CHECK(web::parseListOrder(P{}, cols, o, error) && o.sort == 0 && o.descending &&
+		web::listOrderString(cols, o) == "sort=id&order=desc" && web::listOrderSql(cols, o, "u.id") == "u.id DESC");
+	CHECK(web::parseListOrder(P{{"sort", "author"}}, cols, o, error) && o.sort == static_cast<int>(web::UserlevelSort::Author) &&
+		!o.descending && web::listOrderSql(cols, o, "u.id") == "p.name IS NULL ASC, p.name ASC, u.id ASC");
+	CHECK(web::parseListOrder(P{{"sort", "favs"}, {"order", "asc"}}, cols, o, error) && !o.descending &&
+		web::listOrderSql(cols, o, "u.id") == "u.fav_count ASC, u.id ASC");
+	CHECK(!web::parseListOrder(P{{"sort", "size"}}, cols, o, error) &&
+		error == "The list sorts by id, mode, name, author, favs, scores, gold or date.");
+	web::Site site;
+	web::SideData side;
+	std::vector<web::UserlevelRow> rows(2);
+	rows[0].id = 125000;
+	rows[0].mode = 1;
+	rows[0].name = "a <map>";
+	rows[0].authorId = 77;
+	rows[0].author = "m&m";
+	rows[0].favs = 1234;
+	rows[0].scores = 5;
+	rows[0].gold = 12;
+	rows[0].date = "2026-12-30 14:05";
+	rows[1].id = 124999;
+	rows[1].authorId = 4294967295u;
+	rows[1].date = "2026-12-29 01:00";
+	o = web::ListOrder();
+	const std::string html = web::renderPage(site, web::userlevelsListPage(site, side, o, "", &rows, 125175, 0, 0, 20));
+	CHECK(html.find("<a href=\"/userlevels\" class=\"current\">") != std::string::npos &&
+		html.find("<table class=\"box results board userlevels\" id=\"userlevels-list\">") != std::string::npos &&
+		html.find("<th colspan=\"8\">Userlevels: 125,175</th>") != std::string::npos &&
+		html.find("data-src=\"/userlevels/block?sort=id&amp;order=desc\" data-total=\"125175\" data-from=\"0\"") != std::string::npos);
+	CHECK(html.find("<th class=\"n desc\"><a href=\"/userlevels?sort=id&amp;order=asc\">ID</a></th><th><a href=\"/userlevels?"
+		"sort=mode&amp;order=asc\">mode</a></th><th><a href=\"/userlevels?sort=name&amp;order=asc\">name</a></th><th><a href=\""
+		"/userlevels?sort=author&amp;order=asc\">author</a></th><th class=\"n\"><a href=\"/userlevels?sort=favs&amp;order=desc\">"
+		"favs</a></th>") != std::string::npos);
+	CHECK(html.find("<tr data-rank=\"0\"><td class=\"n\">125000</td><td>coop</td><td><a href=\"/userlevel/125000\">a &lt;map&gt;"
+		"</a></td><td><a href=\"/search?in=userlevels&amp;author=77\" title=\"their maps\">m&amp;m</a></td><td class=\"n\">1,234</td>"
+		"<td class=\"n\">5</td><td class=\"n\">12</td><td class=\"nowrap\" title=\"2026-12-30 14:05 UTC\">2026-12-30</td></tr>") !=
+		std::string::npos);
+	CHECK(html.find("<td><a href=\"/search?in=userlevels&amp;author=4294967295\" title=\"their maps\"><span class=\"dim\">player -1"
+		"</span></a></td><td class=\"n\">0</td><td class=\"n\">0</td><td class=\"n\"><span class=\"dim\" title=\"no map\">-</span></td>") !=
+		std::string::npos);
+	CHECK(html.find("<a href=\"/userlevels?sort=id&amp;order=desc&amp;from=100\">next</a>") != std::string::npos);
+	CHECK(web::userlevelsBlock(rows, 125175, 300).find("<table data-total=\"125175\" data-from=\"300\">") == 0);
+	CHECK(web::userlevelsListPage(site, side, o, "bad", nullptr, 0, 0, 0, 20).status == 400 &&
+		web::userlevelsListPage(site, side, o, "", nullptr, 0, 0, 0, 20).status == 503);
 }
 
 // The decor's sprites, from web/sprites.svg.
@@ -1424,7 +1498,8 @@ void testPlayerPage()
 	// The maps.
 	CHECK(html.find("<a href=\"/userlevel/100\">first &lt;map&gt;</a> <span class=\"dim\">2020-01-02</span>") != std::string::npos &&
 		html.find("<a href=\"/userlevel/200\">best</a> <span class=\"dim\">7 favs</span>") != std::string::npos &&
-		html.find("<td class=\"label\">average favs</td><td>3.33</td>") != std::string::npos);
+		html.find("<td class=\"label\">average favs</td><td>3.33</td>") != std::string::npos &&
+		html.find("<td class=\"label\">maps</td><td><a href=\"/search?in=userlevels&amp;author=42\">3</a></td>") != std::string::npos);
 	CHECK(html.find("blacklisted") == std::string::npos);
 	web::PlayerSummary none;
 	none.id = 7;
@@ -2681,6 +2756,7 @@ int main(int argc, char** argv)
 	testBoardPage();
 	testPlayerPage();
 	testDecor();
+	testUserlevelList();
 	testPlayerList();
 	testScoresPage();
 	testReplay();

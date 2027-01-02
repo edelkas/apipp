@@ -11,6 +11,8 @@
 #include <string>
 #include <vector>
 
+#include "web/lists.h"
+
 namespace db {
 class Connection;
 }
@@ -31,6 +33,9 @@ bool parsePlayerListQuery(const std::multimap<std::string, std::string>& params,
 // "sort=name&order=asc" (canonical; the block's source, the links).
 std::string playerListQueryString(const PlayerListQuery& q);
 const char* playerSortName(PlayerSort sort); // "id", "name", ...
+// The list's columns (web/lists.h), in PlayerSort's order; a query as their order.
+const std::vector<SortColumn>& playerListColumns();
+ListOrder playerListOrder(const PlayerListQuery& q);
 
 struct PlayerRow {
 	uint32_t id = 0;

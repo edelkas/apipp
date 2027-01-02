@@ -227,6 +227,31 @@ std::shared_ptr<const SpreadList> WebServer::spreadList(const SpreadQuery& q, do
 	return r;
 }
 
+std::shared_ptr<const UserlevelOrder> WebServer::userlevelOrder(const ListOrder& order, double keep)
+{
+	const std::string key = listOrderString(userlevelListColumns(), order);
+	const int64_t now = static_cast<int64_t>(std::time(nullptr));
+	if (std::shared_ptr<const UserlevelOrder> kept = userlevelOrders_.find(key, keep, now)) {
+		return kept;
+	}
+	auto r = std::make_shared<const UserlevelOrder>(pool_->run([&](db::Connection& c) { return readUserlevelOrder(c, order); }));
+	if (keep > 0) {
+		userlevelOrders_.keep(key, r);
+	}
+	return r;
+}
+
+// A block of the userlevels from place `from` in a kept order.
+static std::vector<UserlevelRow> userlevelBlock(Pool& pool, const UserlevelOrder& order, uint64_t from, unsigned count)
+{
+	if (from >= order.ids.size()) {
+		return {};
+	}
+	const auto first = order.ids.begin() + static_cast<std::ptrdiff_t>(from);
+	const std::vector<uint32_t> ids(first, first + static_cast<std::ptrdiff_t>(std::min<uint64_t>(count, order.ids.size() - from)));
+	return pool.run([&](db::Connection& c) { return readUserlevelRows(c, ids); });
+}
+
 std::optional<uint32_t> WebServer::randomId(SearchKind kind, double keep)
 {
 	const int64_t now = static_cast<int64_t>(std::time(nullptr));
@@ -404,7 +429,7 @@ void WebServer::routes()
 	});
 	for (const Function& f : functions()) {
 		const std::string path = f.path;
-		if (path == "/scores" || path == "/rankings" || path == "/spreads" || path == "/players" || path == "/levels" || path == "/episodes" || path == "/stories") {
+		if (path == "/scores" || path == "/rankings" || path == "/spreads" || path == "/players" || path == "/userlevels" || path == "/levels" || path == "/episodes" || path == "/stories") {
 			continue; // (below)
 		}
 		s.Get(path, [this, page, path](const httplib::Request& req, httplib::Response& res) {
@@ -1006,6 +1031,74 @@ void WebServer::routes()
 		}
 		res.set_header("Cache-Control", "no-cache");
 		res.set_content(playersBlock(rows, total, from), kHtml);
+	});
+	// The userlevels, the same way.
+	s.Get("/userlevels", [this, page](const httplib::Request& req, httplib::Response& res) {
+		const std::shared_ptr<const Look> look = this->look();
+		const Site site = siteFor(req, *look);
+		ListOrder query;
+		std::string error;
+		if (!parseListOrder(paramsOf(req), userlevelListColumns(), query, error)) {
+			page(res, site, userlevelsListPage(site, side(), query, error, nullptr, 0, 0, 0, look->web.searchPage));
+			return;
+		}
+		if (pool_ == nullptr) {
+			Page p = userlevelsListPage(site, side(), query, "The database is not available.", nullptr, 0, 0, 0, look->web.searchPage);
+			p.status = 503;
+			page(res, site, p);
+			return;
+		}
+		const uint64_t start = numberParam(req, "from", 0, 0xffffffffULL);
+		uint64_t from = start / kUserlevelBlock * kUserlevelBlock, total = 0;
+		std::vector<UserlevelRow> rows;
+		try {
+			const std::shared_ptr<const UserlevelOrder> order = userlevelOrder(query, look->web.rankingsRefresh);
+			total = order->ids.size();
+			if (total > 0 && from >= total) {
+				from = (total - 1) / kUserlevelBlock * kUserlevelBlock; // (past the end: the last block)
+			}
+			rows = userlevelBlock(*pool_, *order, from, kUserlevelBlock);
+		} catch (const db::Error& e) {
+			APIPP_LOG_WARNING("web: userlevels: %s", e.what());
+			Page p = userlevelsListPage(site, side(), query, "The database failed (logged). Try again later.", nullptr, 0, 0, 0,
+				look->web.searchPage);
+			p.status = 503;
+			page(res, site, p);
+			return;
+		}
+		page(res, site, userlevelsListPage(site, side(), query, "", &rows, total, from,
+			std::min(start, std::max<uint64_t>(total, 1) - 1), look->web.searchPage));
+	});
+	s.Get("/userlevels/block", [this](const httplib::Request& req, httplib::Response& res) {
+		auto text = [&res](int status, const std::string& t) {
+			res.status = status;
+			res.set_content(t + "\n", "text/plain; charset=utf-8");
+		};
+		ListOrder query;
+		std::string error;
+		if (!parseListOrder(paramsOf(req), userlevelListColumns(), query, error)) {
+			text(400, error);
+			return;
+		}
+		if (pool_ == nullptr) {
+			text(503, "the database is not available");
+			return;
+		}
+		const uint64_t from = numberParam(req, "from", 0, 0xffffffffULL);
+		const unsigned count = static_cast<unsigned>(std::max<uint64_t>(1, numberParam(req, "count", kUserlevelBlock, kUserlevelBlock)));
+		uint64_t total = 0;
+		std::vector<UserlevelRow> rows;
+		try {
+			const std::shared_ptr<const UserlevelOrder> order = userlevelOrder(query, look()->web.rankingsRefresh);
+			total = order->ids.size();
+			rows = userlevelBlock(*pool_, *order, from, count);
+		} catch (const db::Error& e) {
+			APIPP_LOG_WARNING("web: userlevels block: %s", e.what());
+			text(503, "the database failed (logged)");
+			return;
+		}
+		res.set_header("Cache-Control", "no-cache");
+		res.set_content(userlevelsBlock(rows, total, from), kHtml);
 	});
 	// A player's scores: the scores function's, by them.
 	s.Get("/player/(\\d{1,10})/scores", [](const httplib::Request& req, httplib::Response& res) {

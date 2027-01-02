@@ -6,59 +6,45 @@ namespace web {
 
 namespace {
 
-const int kSorts = 7;
-const char* const kSortNames[kSorts] = {"id", "name", "scores", "userlevel_scores", "maps", "first", "last"};
-// The columns; ties by id, the same way.
-const char* const kSortColumns[kSorts] = {"p.id", "p.name", "p.vanilla_scores", "p.userlevel_scores", "p.maps", "p.first_seen",
-	"p.last_seen"};
-
-std::string last(const std::multimap<std::string, std::string>& params, const char* key)
+PlayerListQuery fromOrder(const ListOrder& o)
 {
-	std::string v;
-	auto range = params.equal_range(key);
-	for (auto it = range.first; it != range.second; ++it) {
-		v = it->second;
-	}
-	return v;
+	PlayerListQuery q;
+	q.sort = static_cast<PlayerSort>(o.sort);
+	q.descending = o.descending;
+	return q;
 }
 
 } // namespace
 
-const char* playerSortName(PlayerSort sort) { return kSortNames[static_cast<int>(sort)]; }
+const std::vector<SortColumn>& playerListColumns()
+{
+	// In PlayerSort's order. The ids as signed (the server's -1 last, not
+	// first); equal values by id, the same way.
+	static const std::vector<SortColumn> columns = {
+		{"id", "-(p.id >= 2147483648), p.id", false},
+		{"name", "p.name", true},
+		{"scores", "p.vanilla_scores", false},
+		{"userlevel_scores", "p.userlevel_scores", false},
+		{"maps", "p.maps", false},
+		{"first", "p.first_seen", false},
+		{"last", "p.last_seen", false},
+	};
+	return columns;
+}
+
+const char* playerSortName(PlayerSort sort) { return playerListColumns()[static_cast<size_t>(sort)].name; }
+
+ListOrder playerListOrder(const PlayerListQuery& q) { return ListOrder{static_cast<int>(q.sort), q.descending}; }
 
 bool parsePlayerListQuery(const std::multimap<std::string, std::string>& params, PlayerListQuery& q, std::string& error)
 {
-	q = PlayerListQuery();
-	error.clear();
-	const std::string sort = last(params, "sort"), order = last(params, "order");
-	if (!sort.empty()) {
-		bool known = false;
-		for (int i = 0; i < kSorts; i++) {
-			if (sort == kSortNames[i]) {
-				q.sort = static_cast<PlayerSort>(i);
-				known = true;
-			}
-		}
-		if (!known) {
-			error = "The players sort by id, name, scores, userlevel_scores, maps, first or last (seen).";
-			return false;
-		}
-		q.descending = q.sort != PlayerSort::Name;
-	}
-	if (!order.empty()) {
-		if (order != "asc" && order != "desc") {
-			error = "The order is asc or desc.";
-			return false;
-		}
-		q.descending = order == "desc";
-	}
-	return true;
+	ListOrder o;
+	const bool ok = parseListOrder(params, playerListColumns(), o, error);
+	q = fromOrder(o);
+	return ok;
 }
 
-std::string playerListQueryString(const PlayerListQuery& q)
-{
-	return std::string("sort=") + playerSortName(q.sort) + "&order=" + (q.descending ? "desc" : "asc");
-}
+std::string playerListQueryString(const PlayerListQuery& q) { return listOrderString(playerListColumns(), playerListOrder(q)); }
 
 std::vector<PlayerRow> readPlayerList(db::Connection& c, const PlayerListQuery& q, uint64_t from, unsigned count,
 	uint64_t& total)
@@ -68,9 +54,7 @@ std::vector<PlayerRow> readPlayerList(db::Connection& c, const PlayerListQuery& 
 	if (count == 0 || from >= total) {
 		return out;
 	}
-	const std::string dir = q.descending ? " DESC" : " ASC";
-	const std::string order = q.sort == PlayerSort::Id ? "p.id" + dir
-		: std::string(kSortColumns[static_cast<int>(q.sort)]) + dir + ", p.id" + dir;
+	const std::string order = listOrderSql(playerListColumns(), playerListOrder(q), "p.id");
 	// (The block's players, then whether they are blacklisted: the scores
 	// function's links let those in.)
 	for (const db::Row& r : c.query("SELECT p.id, p.name, p.vanilla_scores, p.userlevel_scores, p.maps, "

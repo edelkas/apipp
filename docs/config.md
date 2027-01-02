@@ -180,7 +180,7 @@ The web pages `apipp start` serves ([web.md](web.md)).
 | `latest_userlevels` | `5` | rows of the latest userlevels |
 | `latest_refresh` | `10` | seconds between reads of those lists |
 | `stats_refresh` | `60` | seconds between recounts of the stats (and between readings of the ids the search box's *random* picks from) |
-| `rankings_refresh` | `300` | seconds a computed ranking (or list of spreads) is kept for the pages that ask for it again (0 to 86400; 0: computed for each page). A ranking older than this is computed again at the next page that asks for it |
+| `rankings_refresh` | `300` | seconds a computed ranking (or list of spreads, or order of the userlevels list) is kept for the pages that ask for it again (0 to 86400; 0: computed for each page). A ranking older than this is computed again at the next page that asks for it |
 | `search_max` | `1000` | search results sent at most (1 to 10000); the browser pages them |
 | `search_page` | `20` | search results per page at first (10 to 100) |
 | `links` | Discord | the links box: `[{ name = "Discord", url = "https://discord.gg/nplusplus" }, ...]` (https://, http:// or /) |

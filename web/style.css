@@ -376,13 +376,7 @@ svg.entity {
 	stroke-linecap: round;
 }
 
-/* The deathball: over the window when it moves, on the page when still;
-   out of sight until placed. */
+/* The deathball: inside the frame; out of sight until placed. */
 #deathball {
-	position: fixed;
 	visibility: hidden;
-}
-
-body.decor-static #deathball {
-	position: absolute;
 }

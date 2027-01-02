@@ -17,6 +17,7 @@
 #include "web/spreads.h"
 #include "web/players.h"
 #include "web/playerlist.h"
+#include "web/userlevellist.h"
 #include "web/rankings.h"
 #include "web/score.h"
 #include "web/scorelist.h"
@@ -148,6 +149,11 @@ Page playersListPage(const Site& site, const SideData& data, const PlayerListQue
 	const std::vector<PlayerRow>* rows, uint64_t total, uint64_t from, uint64_t start, int pageSize);
 // A block of the list, for site.js.
 std::string playersBlock(const std::vector<PlayerRow>& rows, uint64_t total, uint64_t from);
+// The userlevels function, the same way.
+const unsigned kUserlevelBlock = 100;
+Page userlevelsListPage(const Site& site, const SideData& data, const ListOrder& order, const std::string& error,
+	const std::vector<UserlevelRow>* rows, uint64_t total, uint64_t from, uint64_t start, int pageSize);
+std::string userlevelsBlock(const std::vector<UserlevelRow>& rows, uint64_t total, uint64_t from);
 // The spreads function: the form (the types' (mode, tab) `pairs`), then the
 // spreads from place `from` (a block; site.js pages the rest: start, the
 // place asked for), or the error.

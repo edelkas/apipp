@@ -81,6 +81,8 @@ private:
 	// The ranking of `q`: kept, or computed now (and kept).
 	std::shared_ptr<const Ranking> ranking(const RankingQuery& q, double keep);
 	KeptResults<SpreadList> spreads_; // computed spreads, kept as long
+	KeptResults<UserlevelOrder> userlevelOrders_; // the userlevels list's orders, as long
+	std::shared_ptr<const UserlevelOrder> userlevelOrder(const ListOrder& order, double keep);
 	// The random button's ids by kind (SearchKind), read again after
 	// [web] stats_refresh seconds; a random one of them.
 	struct RandomIds {

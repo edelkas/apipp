@@ -1020,7 +1020,7 @@ Page playerPage(const Site& site, const SideData& data, const PlayerSummary& p)
 	page.title = p.name && !p.name->empty() ? *p.name : "player " + std::to_string(p.id);
 	const std::string id = std::to_string(p.id);
 	// Who.
-	std::string rows = field("ID", id) + field("name", p.name && !p.name->empty() ? escape(*p.name)
+	std::string rows = field("ID", signedId(p.id)) + field("name", p.name && !p.name->empty() ? escape(*p.name)
 		: std::string("<span class=\"dim\">not seen yet</span>"));
 	if (!p.blacklistedSince.empty()) {
 		rows += field("blacklisted", "since " + escape(p.blacklistedSince) + " <span class=\"dim\">(off the leaderboards)</span>");
@@ -1077,7 +1077,9 @@ Page playerPage(const Site& site, const SideData& data, const PlayerSummary& p)
 	page.middle.push_back(scores);
 
 	// The maps.
-	std::string maps = field("maps", app::thousandsOf(p.maps));
+	// (Their maps in the search, as the Player box's userlevels.)
+	std::string maps = field("maps", p.maps == 0 ? std::string("0")
+		: "<a href=\"/search?in=userlevels&amp;author=" + id + "\">" + app::thousandsOf(p.maps) + "</a>");
 	maps += field("first", mapCell(p.first, false));
 	maps += field("last", mapCell(p.last, false));
 	maps += field("most favved", mapCell(p.mostFavved, true));
@@ -1452,6 +1454,85 @@ Page campaignPage(const Site& site, const SideData& data, const CampaignQuery& q
 	return page;
 }
 
+// -- the server-sorted lists (the players, the userlevels) ----------------------
+
+namespace {
+
+struct ListHead {
+	const char* label;
+	bool numeric;
+};
+
+// A list sorted on the server and paged in blocks (site.js: setUpBoard):
+// the title row with the total, the columns' headers (each a link to the
+// list sorted by it; the current one's turns the order), the block's
+// rows from place `from`, links to the other blocks without the script.
+Box sortedListBox(const char* id, const char* cls, const std::string& title, const std::string& path,
+	const std::vector<SortColumn>& columns, const std::vector<ListHead>& heads, const ListOrder& order,
+	const std::string& body, uint64_t total, uint64_t from, uint64_t start, int pageSize, unsigned block, const char* empty)
+{
+	const std::string query = listOrderString(columns, order);
+	const std::string self = path + "?" + query;
+	std::string headers;
+	for (size_t i = 0; i < heads.size(); i++) {
+		ListOrder to;
+		to.sort = static_cast<int>(i);
+		to.descending = order.sort == to.sort ? !order.descending : !columns[i].ascendingFirst;
+		const std::string mark = order.sort == to.sort ? (order.descending ? "desc" : "asc") : "";
+		const std::string headCls = std::string(heads[i].numeric ? "n" : "") + (heads[i].numeric && !mark.empty() ? " " : "") + mark;
+		headers += "<th" + (headCls.empty() ? std::string() : " class=\"" + headCls + "\"") + "><a href=\"" +
+			escape(path + "?" + listOrderString(columns, to)) + "\">" + heads[i].label + "</a></th>";
+	}
+	auto at = [&self](uint64_t place, const char* label, bool on) {
+		return on ? "<a href=\"" + escape(self + "&from=" + std::to_string(place)) + "\">" + label + "</a> "
+				  : std::string("<a class=\"off\">") + label + "</a> ";
+	};
+	const uint64_t n = total;
+	const uint64_t last = n == 0 ? 0 : (n - 1) / block * block;
+	const std::string pager = at(0, "first", from > 0) + at(from >= block ? from - block : 0, "prev", from > 0) + "<span>" +
+		(n == 0 ? std::string("none") : app::thousandsOf(from + 1) + "-" + app::thousandsOf(std::min<uint64_t>(n, from + block)) +
+			" of " + app::thousandsOf(n)) + "</span> " + at(from + block, "next", from + block < n) + at(last, "last", from < last);
+	const std::string span = std::to_string(heads.size());
+	Box b;
+	b.own = true;
+	b.id = id;
+	b.cls = cls;
+	b.rows = "<thead>\n<tr><th colspan=\"" + span + "\">" + escape(title) + ": " + app::thousandsOf(n) + "</th></tr>\n"
+		"<tr class=\"columns\" data-src=\"" + escape(path + "/block?" + query) + "\" data-total=\"" + std::to_string(n) +
+		"\" data-from=\"" + std::to_string(from) + "\" data-start=\"" + std::to_string(start) + "\" data-block=\"" +
+		std::to_string(block) + "\" data-page=\"" + std::to_string(pageSize) + "\">" + headers + "</tr>\n</thead>\n<tbody>\n" +
+		(n == 0 ? "<tr><td colspan=\"" + span + "\" class=\"dim\">" + empty + "</td></tr>\n" : body) +
+		"</tbody>\n<tfoot><tr><td colspan=\"" + span + "\" class=\"bar pager\">" + pager + "</td></tr></tfoot>\n";
+	return b;
+}
+
+// Such a list's page without one: the error (400), or none (503).
+Page listErrorPage(const Site& site, const SideData& data, const char* title, const char* current, const std::string& error)
+{
+	Page page;
+	page.title = current + 1;
+	page.current = current;
+	Box b = makeBox(title, "<tr><td>" + escape(error.empty() ? std::string("No list.") : error) + "</td></tr>\n", 1);
+	b.cls = "results";
+	page.middle.push_back(b);
+	page.status = error.empty() ? 503 : 400;
+	addSideBoxes(page, site, data);
+	return page;
+}
+
+template <typename Row, typename Render>
+std::string listBlock(const std::vector<Row>& rows, uint64_t total, uint64_t from, Render render)
+{
+	std::string html = "<table data-total=\"" + std::to_string(total) + "\" data-from=\"" + std::to_string(from) +
+		"\"><tbody>\n";
+	for (size_t i = 0; i < rows.size(); i++) {
+		html += render(rows[i], from + i);
+	}
+	return html + "</tbody></table>\n";
+}
+
+} // namespace
+
 // -- the players ---------------------------------------------------------------
 
 namespace {
@@ -1467,9 +1548,10 @@ std::string playerListRow(const PlayerRow& p, uint64_t place)
 	auto link = [](const std::string& href, uint64_t n, const char* title) {
 		return n == 0 ? std::string("0") : "<a href=\"" + href + "\" title=\"" + title + "\">" + app::thousandsOf(n) + "</a>";
 	};
-	return "<tr data-rank=\"" + std::to_string(place) + "\"><td class=\"n\">" + id + "</td><td>" + playerLink(p.id, p.name) +
-		"</td><td class=\"n\">" + link("/scores?player=" + id + "&amp;obsolete=0" + (p.blacklisted ? "&amp;blacklisted=1" : ""),
-			p.scores, "their best runs, by type in the scores function") + "</td><td class=\"n\">" +
+	return "<tr data-rank=\"" + std::to_string(place) + "\"><td class=\"n\">" + signedId(p.id) + "</td><td>" +
+		playerLink(p.id, p.name) + "</td><td class=\"n\">" +
+		link("/scores?player=" + id + "&amp;obsolete=0" + (p.blacklisted ? "&amp;blacklisted=1" : ""), p.scores,
+			"their best runs, by type in the scores function") + "</td><td class=\"n\">" +
 		app::thousandsOf(p.userlevelScores) + "</td><td class=\"n\">" +
 		link("/search?in=userlevels&amp;author=" + id, p.maps, "their maps") + "</td>" + when(p.first) + when(p.last) + "</tr>\n";
 }
@@ -1479,70 +1561,72 @@ std::string playerListRow(const PlayerRow& p, uint64_t place)
 Page playersListPage(const Site& site, const SideData& data, const PlayerListQuery& q, const std::string& error,
 	const std::vector<PlayerRow>* rows, uint64_t total, uint64_t from, uint64_t start, int pageSize)
 {
+	if (!error.empty() || rows == nullptr) {
+		return listErrorPage(site, data, "Players", "/players", error);
+	}
 	Page page;
 	page.title = "players";
 	page.current = "/players";
-	if (!error.empty() || rows == nullptr) {
-		Box b = makeBox("Players", "<tr><td>" + escape(error.empty() ? std::string("No list.") : error) + "</td></tr>\n", 1);
-		b.cls = "results";
-		page.middle.push_back(b);
-		page.status = error.empty() ? 503 : 400;
-		addSideBoxes(page, site, data);
-		return page;
-	}
-	const std::string query = playerListQueryString(q);
-	const std::string self = "/players?" + query;
-	// The headers sort (a click on the current one turns its order).
-	auto head = [&q](PlayerSort sort, const char* label, bool numeric) {
-		PlayerListQuery to;
-		to.sort = sort;
-		to.descending = q.sort == sort ? !q.descending : sort != PlayerSort::Name;
-		const std::string mark = q.sort == sort ? (q.descending ? "desc" : "asc") : "";
-		const std::string cls = std::string(numeric ? "n" : "") + (numeric && !mark.empty() ? " " : "") + mark;
-		return "<th" + (cls.empty() ? std::string() : " class=\"" + cls + "\"") + "><a href=\"" +
-			escape("/players?" + playerListQueryString(to)) + "\">" + label + "</a></th>";
-	};
 	std::string body;
 	for (size_t i = 0; i < rows->size(); i++) {
 		body += playerListRow((*rows)[i], from + i);
 	}
-	// Without the script: a block per page, links to the others.
-	auto at = [&self](uint64_t place, const char* label, bool on) {
-		return on ? "<a href=\"" + escape(self + "&from=" + std::to_string(place)) + "\">" + label + "</a> "
-				  : std::string("<a class=\"off\">") + label + "</a> ";
-	};
-	const uint64_t n = total;
-	const uint64_t last = n == 0 ? 0 : (n - 1) / kPlayerBlock * kPlayerBlock;
-	const std::string pager = at(0, "first", from > 0) + at(from >= kPlayerBlock ? from - kPlayerBlock : 0, "prev", from > 0) +
-		"<span>" + (n == 0 ? std::string("none") : app::thousandsOf(from + 1) + "-" +
-			app::thousandsOf(std::min<uint64_t>(n, from + kPlayerBlock)) + " of " + app::thousandsOf(n)) + "</span> " +
-		at(from + kPlayerBlock, "next", from + kPlayerBlock < n) + at(last, "last", from < last);
-	Box b;
-	b.own = true;
-	b.id = "players-list";
-	b.cls = "results board players";
-	b.rows = "<thead>\n<tr><th colspan=\"7\">Players: " + app::thousandsOf(n) + "</th></tr>\n<tr class=\"columns\" data-src=\"" +
-		"/players/block?" + escape(query) + "\" data-total=\"" + std::to_string(n) + "\" data-from=\"" + std::to_string(from) +
-		"\" data-start=\"" + std::to_string(start) + "\" data-block=\"" + std::to_string(kPlayerBlock) + "\" data-page=\"" +
-		std::to_string(pageSize) + "\">" + head(PlayerSort::Id, "ID", true) + head(PlayerSort::Name, "name", false) +
-		head(PlayerSort::Scores, "scores", true) + head(PlayerSort::UserlevelScores, "userlevel scores", true) +
-		head(PlayerSort::Maps, "maps", true) + head(PlayerSort::First, "first seen", false) +
-		head(PlayerSort::Last, "last seen", false) + "</tr>\n</thead>\n<tbody>\n" +
-		(n == 0 ? "<tr><td colspan=\"7\" class=\"dim\">No player archived yet.</td></tr>\n" : body) +
-		"</tbody>\n<tfoot><tr><td colspan=\"7\" class=\"bar pager\">" + pager + "</td></tr></tfoot>\n";
-	page.middle.push_back(b);
+	page.middle.push_back(sortedListBox("players-list", "results board players", "Players", "/players", playerListColumns(),
+		{{"ID", true}, {"name", false}, {"scores", true}, {"userlevel scores", true}, {"maps", true}, {"first seen", false},
+			{"last seen", false}},
+		playerListOrder(q), body, total, from, start, pageSize, kPlayerBlock, "No player archived yet."));
 	addSideBoxes(page, site, data);
 	return page;
 }
 
 std::string playersBlock(const std::vector<PlayerRow>& rows, uint64_t total, uint64_t from)
 {
-	std::string html = "<table data-total=\"" + std::to_string(total) + "\" data-from=\"" + std::to_string(from) +
-		"\"><tbody>\n";
-	for (size_t i = 0; i < rows.size(); i++) {
-		html += playerListRow(rows[i], from + i);
+	return listBlock(rows, total, from, playerListRow);
+}
+
+// -- the userlevels ------------------------------------------------------------
+
+namespace {
+
+std::string userlevelListRow(const UserlevelRow& u, uint64_t place)
+{
+	const std::string author = u.author && !u.author->empty() ? escape(*u.author)
+		: "<span class=\"dim\">player " + signedId(u.authorId) + "</span>";
+	return "<tr data-rank=\"" + std::to_string(place) + "\"><td class=\"n\">" + std::to_string(u.id) + "</td><td>" +
+		modeName(u.mode) + "</td><td><a href=\"/userlevel/" + std::to_string(u.id) + "\">" + escape(u.name) +
+		"</a></td><td><a href=\"/search?in=userlevels&amp;author=" + std::to_string(u.authorId) + "\" title=\"their maps\">" +
+		author + "</a></td><td class=\"n\">" + app::thousandsOf(u.favs) + "</td><td class=\"n\">" + app::thousandsOf(u.scores) +
+		"</td><td class=\"n\">" + (u.gold ? app::thousandsOf(*u.gold) : std::string("<span class=\"dim\" title=\"no map\">-</span>")) +
+		"</td>" + dateCell(u.date) + "</tr>\n";
+}
+
+} // namespace
+
+Page userlevelsListPage(const Site& site, const SideData& data, const ListOrder& order, const std::string& error,
+	const std::vector<UserlevelRow>* rows, uint64_t total, uint64_t from, uint64_t start, int pageSize)
+{
+	if (!error.empty() || rows == nullptr) {
+		return listErrorPage(site, data, "Userlevels", "/userlevels", error);
 	}
-	return html + "</tbody></table>\n";
+	Page page;
+	page.title = "userlevels";
+	page.current = "/userlevels";
+	std::string body;
+	for (size_t i = 0; i < rows->size(); i++) {
+		body += userlevelListRow((*rows)[i], from + i);
+	}
+	page.middle.push_back(sortedListBox("userlevels-list", "results board userlevels", "Userlevels", "/userlevels",
+		userlevelListColumns(),
+		{{"ID", true}, {"mode", false}, {"name", false}, {"author", false}, {"favs", true}, {"scores", true}, {"gold", true},
+			{"date", false}},
+		order, body, total, from, start, pageSize, kUserlevelBlock, "No userlevel in the database yet."));
+	addSideBoxes(page, site, data);
+	return page;
+}
+
+std::string userlevelsBlock(const std::vector<UserlevelRow>& rows, uint64_t total, uint64_t from)
+{
+	return listBlock(rows, total, from, userlevelListRow);
 }
 
 // -- the spreads ---------------------------------------------------------------
