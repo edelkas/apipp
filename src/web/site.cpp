@@ -1881,7 +1881,7 @@ Box maxesListBox(const MaxList& list, uint64_t from, uint64_t start, int pageSiz
 	const char* one = board == scores::Board::Level ? "level" : board == scores::Board::Episode ? "episode"
 		: board == scores::Board::Story ? "story" : "userlevel";
 	const std::string title = "Maxes of " + escape(maxBoards(list.query)) + who + ": " + app::thousandsOf(n) + " " +
-		(n == 1 ? one : kMaxTypes[static_cast<int>(board)]);
+		(n == 1 ? one : kMaxTypes[static_cast<int>(board)]) + " with " + std::to_string(list.query.minTies) + " or more ties";
 	const std::string span = std::to_string(columns);
 	std::string heads = "<th class=\"n\">#</th><th class=\"n\">ID</th><th>mode</th>";
 	heads += board == scores::Board::Userlevel ? "<th>name</th>"
@@ -1897,7 +1897,7 @@ Box maxesListBox(const MaxList& list, uint64_t from, uint64_t start, int pageSiz
 		std::to_string(start) + "\" data-block=\"" + std::to_string(kRankingBlock) + "\" data-page=\"" + std::to_string(pageSize) +
 		"\">" + heads + "</tr>\n</thead>\n<tbody>\n" +
 		(n == 0 ? "<tr><td colspan=\"" + span + "\" class=\"dim\">" + (list.query.player ? "None they have not tied."
-			: "No 0th tied there.") + "</td></tr>\n" : body) +
+			: "No 0th tied that many times there.") + "</td></tr>\n" : body) +
 		"</tbody>\n<tfoot><tr><td colspan=\"" + span + "\" class=\"bar pager\">" + pager + "</td></tr></tfoot>\n";
 	return b;
 }

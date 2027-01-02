@@ -100,6 +100,7 @@ struct Config {
 		double latestRefresh = 10;      // seconds between reads of those lists
 		double statsRefresh = 60;       // seconds between recounts of the stats
 		double rankingsRefresh = 300;   // seconds a computed ranking or spreads list is kept (0: computed for each page)
+		int maxesMinTies = 2;           // the maxes function's boards: at least this many runs tied for 0th (2 to 1,000,000)
 		int searchMax = 1000;           // search results sent at most (the browser pages them)
 		int searchPage = 20;            // ... shown per page at first (10 to 100)
 		std::string palette = "vasquez"; // the default; each visitor may pick another (the Config box)

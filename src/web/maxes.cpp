@@ -95,6 +95,8 @@ std::string maxQueryString(const MaxQuery& q)
 		(q.player ? std::to_string(static_cast<int32_t>(*q.player)) : std::string());
 }
 
+std::string maxQueryKey(const MaxQuery& q) { return maxQueryString(q) + "&min_ties=" + std::to_string(q.minTies); }
+
 void sortMaxes(std::vector<Max>& maxes)
 {
 	std::sort(maxes.begin(), maxes.end(), [](const Max& a, const Max& b) {
@@ -144,7 +146,7 @@ MaxList computeMaxes(db::Connection& c, const MaxQuery& q)
 	std::vector<Max> maxes;
 	for (const db::Row& r : c.query("SELECT " + column + ", COUNT(*), MAX(s.score) FROM " + b.scores +
 			 " s WHERE s.tied_rank = 0" + (s.condition.empty() ? "" : " AND " + s.condition) + " GROUP BY " + column +
-			 " HAVING COUNT(*) >= 2" + (player.empty() ? "" : " AND SUM(s.player_id = " + player + ") = 0"))) {
+			 " HAVING COUNT(*) >= " + std::to_string(std::max(q.minTies, 2)) + (player.empty() ? "" : " AND SUM(s.player_id = " + player + ") = 0"))) {
 		Max m;
 		m.board = static_cast<uint32_t>(number(r[0]));
 		m.ties = static_cast<uint32_t>(number(r[1]));

@@ -13,6 +13,8 @@
 #include <string>
 #include <vector>
 
+#include "gameside/game_log.h"
+
 namespace gameside {
 
 // Makes a session auth ticket (the bytes ISteamUser::GetAuthSessionTicket
@@ -90,6 +92,10 @@ struct Answer {
 	// gameStatus the game's own.
 	bool readByApipp = false;
 	int gameStatus = -1;
+	// getHighScores, a body the game rejected: the game's log lines of the
+	// answer, held until apipp has read it (printed then, its JSON errors
+	// as warnings when apipp read it: game_log.h).
+	std::vector<GameLogLine> gameLog;
 	Replay replay;           // getReplay, getReplayByPlayer
 };
 

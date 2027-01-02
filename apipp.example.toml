@@ -98,6 +98,7 @@ latest_userlevels = 5        # rows of the latest userlevels
 latest_refresh = 10          # seconds between reads of those lists
 stats_refresh = 60           # seconds between recounts of the stats
 rankings_refresh = 300       # seconds a computed ranking or spreads list is kept (0: computed for each page)
+maxes_min_ties = 2           # the maxes: boards with at least this many runs tied for 0th (2 to 1000000)
 search_max = 1000            # search results sent at most (the browser pages them)
 search_page = 20             # ... per page at first (10 to 100)
 links = [{ name = "Discord", url = "https://discord.gg/nplusplus" }]

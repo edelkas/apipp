@@ -725,7 +725,8 @@ database.
 ## The maxes
 
 The bar's *maxes*, after the spreads: the boards whose 0th is tied by at
-least two runs, the most ties first (equal counts by board id). The
+least `[web] maxes_min_ties` runs (2 by default; docs/config.md), the most
+ties first (equal counts by board id). The
 community calls them maxes: so many runs at one score suggest it is the
 most there is. The form:
 
@@ -747,7 +748,7 @@ board's best score (a blacklisted player's runs have no rank). One
 `GROUP BY` board over the range `tied_rank = 0` of `ranking_tied_score`
 (`tied_rank`, board, `player_id`, `score`: the index alone, the player's
 too as `SUM(player_id = N) = 0`), the boards selected as the rankings
-select them, `HAVING COUNT(*) >= 2`; then the boards' fields, a thousand
+select them, `HAVING COUNT(*) >= N` (the setting); then the boards' fields, a thousand
 a query. On the test database: 216 level maxes (the most 40 ties), 2
 episodes, no story, 4 userlevels; a page 50-180 ms.
 
@@ -801,6 +802,12 @@ ranking, and a block is a slice of them read by primary key. Measured on
 the test database, all 1,252 blocks of each of 11 orders against the
 same SQL: the first page 44-237 ms (the order read), every block after 2-4
 ms. A map published meanwhile shows when the order is read again.
+## Checked (0.24.0, 2027-01-02)
+
+`[web] maxes_min_ties`: the title says it ("with 5 or more ties"), the
+kept lists are keyed by it (a live change computes them again), the
+block's link does not carry it. 827 checks, both OSes.
+
 ## Checked (0.23.0, 2027-01-02)
 
 The maxes of 11 queries (levels by mode, by tab, with the player with the

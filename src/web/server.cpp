@@ -229,7 +229,7 @@ std::shared_ptr<const SpreadList> WebServer::spreadList(const SpreadQuery& q, do
 
 std::shared_ptr<const MaxList> WebServer::maxList(const MaxQuery& q, double keep)
 {
-	const std::string key = maxQueryString(q);
+	const std::string key = maxQueryKey(q);
 	const int64_t now = static_cast<int64_t>(std::time(nullptr));
 	if (std::shared_ptr<const MaxList> kept = maxes_.find(key, keep, now)) {
 		return kept;
@@ -997,6 +997,7 @@ void WebServer::routes()
 		MaxQuery query;
 		std::string error;
 		const bool valid = parseMaxQuery(paramsOf(req), query, error);
+		query.minTies = look->web.maxesMinTies;
 		if (pool_ == nullptr) {
 			Page p = maxesPage(site, side(), query, "The database is not available.", {}, nullptr, 0, 0, pageSize);
 			p.status = 503;
@@ -1043,6 +1044,7 @@ void WebServer::routes()
 			text(503, "the database is not available");
 			return;
 		}
+		query.minTies = look()->web.maxesMinTies;
 		const uint64_t from = numberParam(req, "from", 0, 0xffffffffULL);
 		const unsigned count = static_cast<unsigned>(std::max<uint64_t>(1, numberParam(req, "count", kRankingBlock, kRankingBlock)));
 		std::shared_ptr<const MaxList> list;

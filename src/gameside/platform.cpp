@@ -6,6 +6,7 @@
 #include "gameside.h"
 #include "board.h"
 #include "traffic.h"
+#include "game_log.h"
 
 #include <chrono>
 #include <condition_variable>
@@ -208,6 +209,7 @@ struct Pending {
 	std::mutex lock;
 	std::condition_variable done;
 	Answer answer;
+	bool abandoned = false; // the wait ended without the answer (it may still come)
 };
 
 Score toScore(const HighScore& h)
@@ -268,7 +270,16 @@ void onAnswer(HtmlReturnStatus_Enum status, const rsblsb::String& url, int, void
 		}
 	}
 	server_interface->requestsLock.unlock();
+	// The game's log lines since the request went (on this thread, the
+	// worker): a get_scores body it rejected keeps them for getHighScores,
+	// whose reading decides; the others' are printed now.
+	std::vector<GameLogLine> lines = takeGameLog();
 	std::lock_guard<std::mutex> guard(p->lock);
+	if (p->kind == Kind::Scores && status == 3 && !p->abandoned) {
+		p->answer.gameLog = std::move(lines);
+	} else {
+		printGameLog(lines);
+	}
 	p->answer.completed = true;
 	p->answer.status = status;
 	p->answer.transport = transport;
@@ -297,6 +308,7 @@ Answer run(Kind kind, const std::function<int(Pending*)>& send, int waitMs)
 		p->done.wait_for(guard, std::chrono::milliseconds(20));
 	}
 	Answer answer = p->answer;
+	p->abandoned = !answer.completed;
 	guard.unlock();
 	if (answer.completed) {
 		delete p;
@@ -332,6 +344,8 @@ Answer getHighScores(unsigned int id, int levelType, int query, int waitMs)
 		a.status = 0;
 		a.readByApipp = true;
 	}
+	// The game's lines about it: its errors solved when apipp read it.
+	printGameLog(a.gameLog, a.readByApipp);
 	return a;
 }
 

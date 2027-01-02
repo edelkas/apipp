@@ -2,6 +2,7 @@
 // in place of curl_easy_perform. This file is built without that renaming,
 // so curl_easy_perform below is libcurl's.
 #include "traffic.h"
+#include "game_log.h"
 
 #include <chrono>
 #include <cstdlib>
@@ -387,6 +388,9 @@ void returnUnsavedTraffic(const TrafficTotals& t)
 // transfer, then its figures.
 extern "C" CURLcode apipp_curl_easy_perform(CURL* curl)
 {
+	// (On the game's HTTP worker: its log lines held until the answer's
+	// callback, game_log.h.)
+	gameside::holdGameLog();
 	const auto started = std::chrono::steady_clock::now();
 	const CURLcode result = curl_easy_perform(curl);
 	const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();

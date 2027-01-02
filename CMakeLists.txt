@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(apipp VERSION 0.23.0 LANGUAGES CXX)
+project(apipp VERSION 0.24.0 LANGUAGES CXX)
 
 # API++: a third-party API server for N++. One executable, `apipp`.
 #
@@ -126,7 +126,14 @@ add_library(npp STATIC ${NPP_SOURCES}
     src/gameside/platform.cpp
     src/gameside/board.cpp
     src/gameside/steam_api.cpp
-    src/gameside/traffic.cpp)
+    src/gameside/traffic.cpp
+    src/gameside/game_log.cpp)
+# The game's log functions are ours (src/gameside/game_log.h: held during a
+# request, a solved JSON error printed as a warning): its own, the source
+# unchanged, renamed for ours to print with.
+set_property(SOURCE npp/rsblsb/Log.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    __RSBLSB_LOG_NORMAL=npp_game_log_normal __RSBLSB_LOG_WARNING=npp_game_log_warning
+    __RSBLSB_LOG_ERROR=npp_game_log_error)
 # The requests counted (src/gameside/traffic.h): the game's one call of
 # curl_easy_perform goes to our wrapper, the source unchanged.
 set_property(SOURCE npp/net/SteamHTMLInterface.cpp APPEND PROPERTY COMPILE_DEFINITIONS

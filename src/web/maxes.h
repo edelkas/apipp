@@ -27,6 +27,7 @@ struct MaxQuery {
 	int mode = 0;                               // 0 solo, 1 coop, 2 race; -1 any
 	int tab = -1;                               // the game's tab number; -1 any (userlevels: none)
 	std::optional<uint32_t> player;             // the maxes they miss
+	int minTies = 2;                            // the ties a max has at least ([web] maxes_min_ties; not a parameter)
 };
 
 // From /maxes's parameters (the last value of each); none of the query's:
@@ -34,14 +35,16 @@ struct MaxQuery {
 // a userlevels' tab is left out. The player an id, signed as the server's
 // (-1 is 4294967295). False with `error` for a value that is none.
 bool parseMaxQuery(const std::multimap<std::string, std::string>& params, MaxQuery& q, std::string& error);
-// The query as parameters, canonical (the cache's key, the block's link).
+// The query as parameters, canonical (the block's link; the cache's key
+// with the minimum, maxQueryKey).
 std::string maxQueryString(const MaxQuery& q);
+std::string maxQueryKey(const MaxQuery& q);
 
 struct Max {
 	uint32_t board = 0;
 	int mode = 0, tab = 0;        // (userlevels: no tab)
 	std::string code, name;       // code: the campaign's; name: levels' and userlevels'
-	uint32_t ties = 0;            // the runs tied for 0th (2 or more)
+	uint32_t ties = 0;            // the runs tied for 0th (the query's minTies or more)
 	int score = 0;                // the 0th's (60ths)
 };
 

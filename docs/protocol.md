@@ -238,7 +238,15 @@ tabs, non-ASCII raw or as `\u` escapes and slashes parse). apipp (0.18.1)
 reads such a body itself, as the callback would have
 (`src/gameside/board.h`): the answer's status becomes 0, and the pipeline
 logs `get_scores ...: the game's JSON reader rejected it ...: read by
-apipp` after the game's three lines.
+apipp` after the game's three lines. Since 0.24.0 those lines print as
+warnings when apipp read the body (`WARNING: String missing end quote
+...`), errors only when it could not either: the game's log functions
+are apipp's (`src/gameside/game_log.h`; the game's own `Log.cpp` built
+with its functions renamed, the source unchanged), and the HTTP worker's
+lines are held from each request it sends (the curl wrapper) until the
+answer's callback, a rejected get_scores body's until apipp has read it.
+Checked with the mock on the Linux build: the four boards' lines all
+`WARNING:`, none `ERROR:`.
 - Userlevels have boards too (Live: `level_id` of a userlevel gave its 3 rows).
 - The game's panel steps `qt` 0 to 8 in groups of 3 (Code). Only 0 to 2 are
   served.

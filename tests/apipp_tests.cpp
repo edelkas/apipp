@@ -29,6 +29,8 @@
 #include "db/players.h"
 #include "dump/dump.h"
 #include "fixtures/fixtures.h"
+#include "gameside/game_log.h"
+#include "rsblsb/Log.h"
 #include "gameside/board.h"
 #include "gameside/traffic.h"
 #include "pipeline/fresh.h"
@@ -645,7 +647,7 @@ void testConfig()
 		document += std::string(f.key) + " = " + app::fieldValue(f, config) + "\n";
 	}
 	std::sort(names.begin(), names.end());
-	CHECK(std::adjacent_find(names.begin(), names.end()) == names.end() && names.size() == 67);
+	CHECK(std::adjacent_find(names.begin(), names.end()) == names.end() && names.size() == 68);
 	app::Config round;
 	round.web.links.clear();
 	round.web.palette = "Classic";
@@ -1450,7 +1452,7 @@ void testMaxes()
 	const std::string html = web::renderPage(site, web::maxesPage(site, side, list.query, "", {}, &list, 0, 0, 20));
 	CHECK(html.find("<a href=\"/maxes\" class=\"current\">") != std::string::npos &&
 		html.find("<a href=\"/spreads\">spreads</a>") < html.find("<a href=\"/maxes\""));
-	CHECK(html.find("<th colspan=\"7\">Maxes of solo levels: 1 level <span class=\"dim\">(as of 00:00 UTC)</span></th>") !=
+	CHECK(html.find("<th colspan=\"7\">Maxes of solo levels: 1 level with 2 or more ties <span class=\"dim\">(as of 00:00 UTC)</span></th>") !=
 		std::string::npos && html.find("data-src=\"/maxes/block?type=level&amp;mode=solo&amp;tab=&amp;player=\"") != std::string::npos);
 	CHECK(html.find("<th class=\"n\">#</th><th class=\"n\">ID</th><th>mode</th><th>tab</th><th>code</th><th>name</th>"
 		"<th class=\"n\" title=\"the runs tied for 0th\">ties</th>") != std::string::npos);
@@ -1482,9 +1484,37 @@ void testMaxes()
 	CHECK(web::maxesBlock(list, 0, 100).find("<td>SI</td><td class=\"nowrap\"><a href=\"/episode/2\">SI-A-02</a></td><td class=\"n\"") !=
 		std::string::npos);
 	list.maxes.clear();
-	CHECK(web::renderPage(site, web::maxesPage(site, side, list.query, "", {}, &list, 0, 0, 20)).find("No 0th tied there.") !=
+	CHECK(web::renderPage(site, web::maxesPage(site, side, list.query, "", {}, &list, 0, 0, 20)).find("No 0th tied that many times there.") !=
 		std::string::npos);
 	CHECK(web::maxesPage(site, side, list.query, "bad", {}, nullptr, 0, 0, 20).status == 400);
+	// The minimum ([web] maxes_min_ties): in the title and the cache's key, not the link.
+	list.query.minTies = 5;
+	CHECK(web::renderPage(site, web::maxesPage(site, side, list.query, "", {}, &list, 0, 0, 20)).find(" with 5 or more ties ") !=
+		std::string::npos);
+	CHECK(web::maxQueryKey(list.query) == web::maxQueryString(list.query) + "&min_ties=5" &&
+		web::maxQueryString(list.query).find("min_ties") == std::string::npos);
+}
+
+// The game's log lines held on a thread, then printed: a solved error as a
+// warning (gameside/game_log.h).
+void testGameLog()
+{
+	gameside::holdGameLog();
+	rsblsb::__RSBLSB_LOG_ERROR("String missing end quote on line: %d, col %d", 1, 2022);
+	rsblsb::__RSBLSB_LOG_NORMAL("plain %s", "line");
+	rsblsb::__RSBLSB_LOG_WARNING("careful");
+	const std::vector<gameside::GameLogLine> lines = gameside::takeGameLog();
+	CHECK(lines.size() == 3 && lines[0].level == gameside::GameLogLine::Error &&
+		lines[0].text == "String missing end quote on line: 1, col 2022" && lines[1].text == "plain line");
+	CHECK(gameside::gameLogText(lines[0]) == "ERROR: String missing end quote on line: 1, col 2022" &&
+		gameside::gameLogText(lines[0], true) == "WARNING: String missing end quote on line: 1, col 2022" &&
+		gameside::gameLogText(lines[1], true) == "plain line" && gameside::gameLogText(lines[2]) == "WARNING: careful");
+	// No longer held; another thread never was.
+	CHECK(gameside::takeGameLog().empty());
+	gameside::holdGameLog();
+	std::thread other([] { rsblsb::__RSBLSB_LOG_NORMAL("(apipp_tests: a game log line from another thread, printed)"); });
+	other.join();
+	CHECK(gameside::takeGameLog().empty());
 }
 
 // The decor's sprites, from web/sprites.svg.
@@ -2840,6 +2870,7 @@ int main(int argc, char** argv)
 	testBoardPage();
 	testPlayerPage();
 	testDecor();
+	testGameLog();
 	testMaxes();
 	testUserlevelList();
 	testPlayerList();
