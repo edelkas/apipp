@@ -5,6 +5,7 @@
 
 #include "app/log.h"
 #include "db/gold.h"
+#include "db/player_stats.h"
 #include "util/utf8.h"
 
 namespace db {
@@ -72,6 +73,7 @@ void storeLevelList(Connection& c, const levels::LevelList& list, unsigned int f
 	}
 
 	std::string inserts;
+	std::set<uint32_t> authors; // (their maps counted again below)
 	for (const levels::ListedLevel* l : page) {
 		const std::string name = util::cleanUtf8(l->title, l->titleFull);
 		const int mode = static_cast<int>(list.mode);
@@ -81,6 +83,7 @@ void storeLevelList(Connection& c, const levels::LevelList& list, unsigned int f
 			inserts += std::string(inserts.empty() ? "" : ",") + "(" + std::to_string(l->id) + ", " + c.quote(name) +
 				", " + std::to_string(mode) + ", " + std::to_string(l->authorId) + ", " + std::to_string(favs) + ", " +
 				c.quote(l->published) + ", UTC_TIMESTAMP())";
+			authors.insert(l->authorId);
 			stats.added++;
 			continue;
 		}
@@ -94,11 +97,16 @@ void storeLevelList(Connection& c, const levels::LevelList& list, unsigned int f
 			", player_id = " + std::to_string(l->authorId) + ", fav_count = " + std::to_string(favs) +
 			", `timestamp` = " + c.quote(l->published) + ", updated_at = UTC_TIMESTAMP() WHERE id = " +
 			std::to_string(l->id));
+		if (s.playerId != l->authorId || s.timestamp != l->published) {
+			authors.insert(s.playerId);
+			authors.insert(l->authorId);
+		}
 		stats.changed++;
 	}
 	if (!inserts.empty()) {
 		c.exec("INSERT INTO userlevels (id, name, mode, player_id, fav_count, `timestamp`, updated_at) VALUES " + inserts);
 	}
+	notePlayerMaps(c, authors);
 
 	// Map data for the levels that have none yet (a published level's map
 	// does not change).

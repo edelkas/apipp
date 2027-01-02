@@ -893,7 +893,16 @@ void testWeb()
 		CHECK(b.find("id=\"config-palette\"") != std::string::npos &&
 			b.find("<option value=\"\" selected>default (vasquez)</option>") != std::string::npos &&
 			b.find("name=\"back\" value=\"/\"") != std::string::npos);
-		CHECK(b.find("<body class=\"framed\">") != std::string::npos);
+		CHECK(b.find("<body class=\"framed decor decor-dynamic\">") != std::string::npos);
+		// The decor (dynamic, no cookie): gold between the bar's links, the
+		// floor guard on it, the drone inside the frame, the deathball.
+		CHECK(b.find("<a href=\"/scores\">scores</a> <svg class=\"sprite gold\" viewBox=\"-11 -11 22 22\" aria-hidden=\"true\" "
+			"focusable=\"false\">") != std::string::npos);
+		CHECK(b.find("<svg id=\"floorguard\" class=\"sprite entity\"") > b.find("<nav id=\"menu\">") &&
+			b.find("<svg id=\"floorguard\"") < b.find("</nav>") && b.find("<svg id=\"zap-drone\"") > b.find("</nav>") &&
+			b.find("<svg id=\"deathball\"") != std::string::npos && b.find("style=\"") == std::string::npos);
+		CHECK(b.find("<input type=\"radio\" name=\"decor\" value=\"dynamic\" checked>") != std::string::npos &&
+			b.find("value=\"none\">") != std::string::npos);
 		CHECK(b.find("/theme.css?p=" + std::to_string(web::paletteIndex("vasquez")) + "&amp;v=") != std::string::npos);
 		CHECK(b.find("Latest level highscores") < b.find("Search") && b.find(">Search<") < b.find(">Config<") &&
 			b.find(">Config<") < b.find(">Stats<"));
@@ -909,6 +918,31 @@ void testWeb()
 	CHECK(away && away->status == 303 && away->get_header_value("Location") == "/");
 	auto nope = client.Get("/config?palette=nope");
 	CHECK(nope && nope->status == 400 && nope->get_header_value("Set-Cookie").empty());
+	// The decor: a cookie (none for the default, dynamic).
+	auto still = client.Get("/config?decor=static&back=/");
+	CHECK(still && still->status == 303 && still->get_header_value("Set-Cookie").find("decor=static; Path=/") == 0);
+	auto moving = client.Get("/config?decor=dynamic&palette=&back=/");
+	bool cleared = false;
+	if (moving) {
+		for (const auto& h : moving->headers) {
+			cleared = cleared || (h.first == "Set-Cookie" && h.second.find("decor=; Path=/") == 0 &&
+				h.second.find("Max-Age=0") != std::string::npos);
+		}
+	}
+	CHECK(moving && moving->status == 303 && cleared && moving->headers.count("Set-Cookie") == 2);
+	auto badDecor = client.Get("/config?decor=loud");
+	CHECK(badDecor && badDecor->status == 400 && badDecor->get_header_value("Set-Cookie").empty());
+	auto noDecor = client.Get("/", httplib::Headers{{"Cookie", "decor=none"}});
+	CHECK(noDecor && noDecor->body.find("<body class=\"framed\">") != std::string::npos &&
+		noDecor->body.find("class=\"sprite") == std::string::npos &&
+		noDecor->body.find("<a href=\"/scores\">scores</a> <a href=\"/rankings\">") != std::string::npos &&
+		noDecor->body.find("value=\"none\" checked>") != std::string::npos);
+	auto staticDecor = client.Get("/", httplib::Headers{{"Cookie", "a=b; decor=static"}});
+	CHECK(staticDecor && staticDecor->body.find("<body class=\"framed decor decor-static\">") != std::string::npos &&
+		staticDecor->body.find("<svg id=\"deathball\"") != std::string::npos);
+	CHECK(web::cookieDecor("decor=none") == web::Decor::None && web::cookieDecor("decor=static") == web::Decor::Static &&
+		web::cookieDecor("decor=odd") == web::Decor::Dynamic && web::cookieDecor("") == web::Decor::Dynamic &&
+		web::cookieValue("a=1; b=x%20y", "b") == "x y" && web::cookieValue("ab=1", "b").empty());
 	auto withCookie = client.Get("/userlevels", httplib::Headers{{"Cookie", "x=1; palette=Classic"}});
 	CHECK(withCookie && withCookie->status == 200 && withCookie->body.find("userlevels") != std::string::npos &&
 		withCookie->body.find("/theme.css?p=" + std::to_string(classic) + "&amp;v=") != std::string::npos &&
@@ -937,6 +971,16 @@ void testWeb()
 	auto defaultTheme = client.Get("/theme.css");
 	CHECK(classicTheme && defaultTheme && classicTheme->status == 200 && classicTheme->body != defaultTheme->body &&
 		classicTheme->body.find("The classic palette") != std::string::npos);
+	// The decor's colours: the palette's (vasquez's the sheet's own), the
+	// sheet's classes.
+	if (defaultTheme && classicTheme) {
+		web::Rgb eye;
+		web::paletteColour(classic, "ENTITY_FLOOR_GUARD", 1, eye);
+		CHECK(defaultTheme->body.find("\t--floorguard-eye: #910a46;\n") != std::string::npos &&
+			classicTheme->body.find("\t--floorguard-eye: " + web::cssColour(eye) + ";\n") != std::string::npos &&
+			defaultTheme->body.find("\t--eyebat: #FFFFFF;\n") != std::string::npos &&
+			defaultTheme->body.find("svg.sprite .d0 { ") != std::string::npos);
+	}
 	CHECK(web::cookiePalette("a=b; palette=solarized%20dark") == web::paletteIndex("solarized dark") &&
 		web::cookiePalette("palette=nope") < 0 && web::cookiePalette("") < 0 && web::cookiePalette("xpalette=Classic") < 0);
 	CHECK(web::safeBack("/search?q=a") && !web::safeBack("//x") && !web::safeBack("/\\x") && !web::safeBack("https://x") &&
@@ -948,7 +992,8 @@ void testWeb()
 	live.links.clear();
 	server.setWeb(live);
 	auto after = client.Get("/");
-	CHECK(after && after->body.find("<body>") != std::string::npos && after->body.find("default (classic)") != std::string::npos &&
+	CHECK(after && after->body.find("<body class=\"decor decor-dynamic\">") != std::string::npos &&
+		after->body.find("<svg id=\"zap-drone\"") == std::string::npos && after->body.find("default (classic)") != std::string::npos &&
 		after->body.find("discord") == std::string::npos &&
 		after->body.find("/theme.css?p=" + std::to_string(classic) + "&amp;v=") != std::string::npos);
 	server.setWeb(config.web);
@@ -1242,6 +1287,8 @@ void testPlayerList()
 	rows[0].id = 9;
 	rows[0].name = "p<9>";
 	rows[0].scores = 12345;
+	rows[0].userlevelScores = 7;
+	rows[0].maps = 3;
 	rows[0].first = "2026-12-28 02:05";
 	rows[0].last = "2026-12-31 10:00";
 	rows[1].id = 4;
@@ -1249,15 +1296,26 @@ void testPlayerList()
 	const std::string html = web::renderPage(site, web::playersListPage(site, side, q, "", &rows, 250, 100, 105, 20));
 	CHECK(html.find("<a href=\"/players\" class=\"current\">") != std::string::npos &&
 		html.find("<table class=\"box results board players\" id=\"players-list\">") != std::string::npos &&
-		html.find("<th colspan=\"5\">Players: 250</th>") != std::string::npos);
+		html.find("<th colspan=\"7\">Players: 250</th>") != std::string::npos);
 	CHECK(html.find("data-src=\"/players/block?sort=id&amp;order=desc\" data-total=\"250\" data-from=\"100\" data-start=\"105\" "
 		"data-block=\"100\" data-page=\"20\">") != std::string::npos);
 	// The headers: the current one's order turned, the others' own.
 	CHECK(html.find("<th class=\"n desc\"><a href=\"/players?sort=id&amp;order=asc\">ID</a></th><th><a href=\"/players?sort=name&amp;"
-		"order=asc\">name</a></th><th class=\"n\"><a href=\"/players?sort=scores&amp;order=desc\">scores</a></th><th><a href=\""
-		"/players?sort=first&amp;order=desc\">first seen</a></th>") != std::string::npos);
+		"order=asc\">name</a></th><th class=\"n\"><a href=\"/players?sort=scores&amp;order=desc\">scores</a></th><th class=\"n\">"
+		"<a href=\"/players?sort=userlevel_scores&amp;order=desc\">userlevel scores</a></th><th class=\"n\"><a href=\"/players?"
+		"sort=maps&amp;order=desc\">maps</a></th><th><a href=\"/players?sort=first&amp;order=desc\">first seen</a></th>") !=
+		std::string::npos);
 	CHECK(html.find("<tr data-rank=\"100\"><td class=\"n\">9</td><td><a href=\"/player/9\">p&lt;9&gt;</a></td><td class=\"n\">"
-		"12,345</td><td class=\"nowrap\" title=\"2026-12-28 02:05 UTC\">2026-12-28</td>") != std::string::npos);
+		"<a href=\"/scores?player=9&amp;obsolete=0\" title=\"their best runs, by type in the scores function\">12,345</a></td>"
+		"<td class=\"n\">7</td><td class=\"n\"><a href=\"/search?in=userlevels&amp;author=9\" title=\"their maps\">3</a></td>"
+		"<td class=\"nowrap\" title=\"2026-12-28 02:05 UTC\">2026-12-28</td>") != std::string::npos);
+	// Zero links nowhere; a blacklisted player's runs let in.
+	CHECK(html.find("<tr data-rank=\"101\"><td class=\"n\">4</td><td><a href=\"/player/4\"><span class=\"dim\">player 4</span>"
+		"</a></td><td class=\"n\">0</td><td class=\"n\">0</td><td class=\"n\">0</td>") != std::string::npos);
+	rows[0].blacklisted = true;
+	CHECK(web::playersBlock(rows, 250, 100).find("/scores?player=9&amp;obsolete=0&amp;blacklisted=1") != std::string::npos);
+	CHECK(web::parsePlayerListQuery(P{{"sort", "maps"}}, q, error) && q.sort == web::PlayerSort::Maps && q.descending &&
+		web::parsePlayerListQuery(P{{"sort", "userlevel_scores"}}, q, error) && q.sort == web::PlayerSort::UserlevelScores);
 	CHECK(html.find("<tr data-rank=\"101\"><td class=\"n\">4</td>") != std::string::npos &&
 		html.find("<td class=\"dim\">never</td><td class=\"dim\">never</td></tr>") != std::string::npos);
 	CHECK(html.find("<a href=\"/players?sort=id&amp;order=desc&amp;from=200\">next</a>") != std::string::npos);
@@ -1269,6 +1327,35 @@ void testPlayerList()
 	CHECK(block.find("<table data-total=\"250\" data-from=\"100\">") == 0 && block.find("<tr data-rank=\"101\">") != std::string::npos);
 	const web::Page wrong = web::playersListPage(site, side, q, "The order is asc or desc.", nullptr, 0, 0, 0, 20);
 	CHECK(wrong.status == 400);
+}
+
+// The decor's sprites, from web/sprites.svg.
+void testDecor()
+{
+	const std::string gold = web::spriteMarkup("gold");
+	CHECK(!gold.empty() && gold.find("<rect") != std::string::npos && gold.find("class=\"d") != std::string::npos &&
+		gold.find("style=") == std::string::npos);
+	CHECK(!web::spriteMarkup("floorguard").empty() && !web::spriteMarkup("zap-drone").empty() &&
+		web::spriteMarkup("nope").empty() && web::spriteSvg("nope", "0 0 1 1", "").empty());
+	// The deathball's parts in the sheet's order (site.js turns the rings).
+	const std::string ball = web::spriteMarkup("deathball");
+	CHECK(ball.find("<circle") < ball.find("<path") && ball.find("<path", ball.find("<path") + 1) != std::string::npos);
+	CHECK(web::spriteSvg("gold", "-11 -11 22 22", "class=\"sprite gold\"").find("<svg class=\"sprite gold\" viewBox=\"-11 -11 22 22\" "
+		"aria-hidden=\"true\" focusable=\"false\">") == 0);
+	// Each palette colour the decor takes is the sheet's own in vasquez.
+	const std::string css = web::decorCss(web::paletteIndex("vasquez"));
+	int same = 0;
+	for (const web::DecorColour& d : web::decorColours()) {
+		web::Rgb c;
+		const bool known = web::paletteColour(web::paletteIndex("vasquez"), d.swatch, d.index, c);
+		std::string line = std::string("\t") + d.variable + ": ";
+		const size_t at = css.find(line);
+		same += known && at != std::string::npos && css.compare(at + line.size(), 7, web::cssColour(c)) == 0 ? 1 : 0;
+	}
+	CHECK(same == static_cast<int>(web::decorColours().size()) && same == 17);
+	web::Decor d = web::Decor::None;
+	CHECK(web::parseDecor("static", d) && d == web::Decor::Static && !web::parseDecor("Static", d) &&
+		std::string(web::decorName(web::Decor::Dynamic)) == "dynamic");
 }
 
 // A player's page, rendered from its figures.
@@ -2432,6 +2519,23 @@ int main(int argc, char** argv)
 		}
 		return 0;
 	}
+	if (argc == 3 && std::strcmp(argv[1], "--palette") == 0) {
+		// A palette's every colour: swatch, index, colour (for choosing
+		// [web.colors] and the decor's colours).
+		const int palette = web::paletteIndex(argv[2]);
+		if (palette < 0) {
+			std::printf("no palette %s\n", argv[2]);
+			return 1;
+		}
+		for (const std::string& swatch : web::swatchNames()) {
+			for (int i = 0; i < web::swatchSize(swatch); i++) {
+				web::Rgb c;
+				web::paletteColour(palette, swatch, i, c);
+				std::printf("%s %d %s\n", swatch.c_str(), i, web::cssColour(c).c_str());
+			}
+		}
+		return 0;
+	}
 	if (argc == 4 && std::strcmp(argv[1], "--players-check") == 0) {
 		// A manual check of the players' figures as runs are archived
 		// (db/player_stats.h), on a scratch database only: it must be the
@@ -2455,8 +2559,8 @@ int main(int argc, char** argv)
 		c.connect(o);
 		auto row = [&c](const std::string& id) {
 			const db::Row r = c.query("SELECT vanilla_scores, IFNULL(DATE_FORMAT(first_seen, '%Y-%m-%d %H:%i:%s'), ''), "
-				"IFNULL(DATE_FORMAT(last_seen, '%Y-%m-%d %H:%i:%s'), '') FROM players WHERE id = " + id).at(0);
-			return std::vector<std::string>{*r[0], *r[1], *r[2]};
+				"IFNULL(DATE_FORMAT(last_seen, '%Y-%m-%d %H:%i:%s'), ''), userlevel_scores, maps FROM players WHERE id = " + id).at(0);
+			return std::vector<std::string>{*r[0], *r[1], *r[2], *r[3], *r[4]};
 		};
 		// A player with runs, and a level they have none on.
 		const std::string player = c.scalar("SELECT id FROM players WHERE vanilla_scores > 0 AND first_seen IS NOT NULL ORDER BY vanilla_scores, id LIMIT 1");
@@ -2472,13 +2576,14 @@ int main(int argc, char** argv)
 		const std::vector<std::string> before = row(player);
 		scores::Keeper keeper(c, scores::Ngine(""));
 		scores::Stats stats;
-		auto add = [&](uint32_t id, const std::string& who) {
+		auto add = [&](uint32_t id, const std::string& who, scores::Board board = scores::Board::Level, const std::string& on = "") {
 			scores::NewRun r;
 			r.replayId = id;
 			r.playerId = static_cast<uint32_t>(std::stoul(who));
-			r.boardId = static_cast<uint32_t>(std::stoul(level));
-			keeper.archive(scores::Board::Level, {r}, stats);
-			return c.scalar("SELECT DATE_FORMAT(`timestamp`, '%Y-%m-%d %H:%i:%s') FROM level_scores WHERE id = " + std::to_string(id));
+			r.boardId = static_cast<uint32_t>(std::stoul(on.empty() ? level : on));
+			keeper.archive(board, {r}, stats);
+			return c.scalar(std::string("SELECT DATE_FORMAT(`timestamp`, '%Y-%m-%d %H:%i:%s') FROM ") + scores::boardInfo(board).scores +
+				" WHERE id = " + std::to_string(id));
 		};
 		int failed = 0;
 		auto check = [&failed](bool ok, const char* what) {
@@ -2493,10 +2598,26 @@ int main(int argc, char** argv)
 		check(row(player)[0] == a[0], "a second run on that board: vanilla the same");
 		const std::string t3 = add(run + 2, fresh);
 		const std::vector<std::string> f = row(fresh);
-		check(f[0] == "1" && f[1] == t3 && f[2] == t3, "a new player: vanilla 1, first and last seen the run's time");
+		check(f[0] == "1" && f[1] == t3 && f[2] == t3 && f[3] == "0" && f[4] == "0",
+			"a new player: vanilla 1, first and last seen the run's time");
+		// A map of theirs, published long before: counted, and first seen then.
+		const std::string map = c.scalar("SELECT GREATEST(COALESCE(MAX(id), 0), 4000000000) + 1 FROM userlevels");
+		c.exec("INSERT INTO userlevels (id, name, mode, player_id, fav_count, `timestamp`, updated_at) VALUES (" + map +
+			", 'players check', 0, " + fresh + ", 0, '2001-02-03 04:05:06', UTC_TIMESTAMP())");
+		db::notePlayerMaps(c, {static_cast<uint32_t>(std::stoul(fresh))});
+		const std::vector<std::string> m = row(fresh);
+		check(m[4] == "1" && m[1] == "2001-02-03 04:05:06" && m[2] == t3, "a map: maps 1, first seen its time");
+		// A userlevel run on it: counted, vanilla the same.
+		const uint32_t userRun = static_cast<uint32_t>(std::stoul(c.scalar("SELECT GREATEST(COALESCE(MAX(id), 0), 3000000000) + 1 "
+			"FROM userlevel_scores")));
+		const std::string t4 = add(userRun, fresh, scores::Board::Userlevel, map);
+		const std::vector<std::string> u = row(fresh);
+		check(u[3] == "1" && u[0] == "1" && u[2] == t4 && u[1] == m[1], "a userlevel run: userlevel scores 1, last seen its time");
 		// Back as it was.
 		c.exec("DELETE FROM level_scores WHERE id IN (" + std::to_string(run) + "," + std::to_string(run + 1) + "," +
 			std::to_string(run + 2) + ")");
+		c.exec("DELETE FROM userlevel_scores WHERE id = " + std::to_string(userRun));
+		c.exec("DELETE FROM userlevels WHERE id = " + map);
 		c.exec("DELETE FROM players WHERE id = " + fresh);
 		db::notePlayerRuns(c, {static_cast<uint32_t>(std::stoul(player))}, "");
 		c.exec("UPDATE players SET first_seen = " + (before[1].empty() ? std::string("NULL") : c.quote(before[1])) +
@@ -2559,6 +2680,7 @@ int main(int argc, char** argv)
 	testMap();
 	testBoardPage();
 	testPlayerPage();
+	testDecor();
 	testPlayerList();
 	testScoresPage();
 	testReplay();

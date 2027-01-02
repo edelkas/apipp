@@ -186,7 +186,7 @@ std::vector<uint32_t> Keeper::archive(Board board, const std::vector<NewRun>& ru
 		}
 		stats.replays += static_cast<int>(c_.exec(sql));
 	}
-	db::notePlayerRuns(c_, players, now);
+	db::notePlayerRuns(c_, players, now, board == Board::Userlevel);
 	t.commit();
 	stats.archived += static_cast<int>(added.size());
 	return added;

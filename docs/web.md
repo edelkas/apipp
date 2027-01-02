@@ -574,15 +574,62 @@ only). "default" deletes the cookie, so the visitor follows `[web]
 palette` again. The pages then link that palette's `/theme.css?p=N`
 (each palette's theme is made once, with its checksum in the address).
 site.js sets the palette as soon as it is picked; without the script, a
-"set" button does. A cookie naming no palette is ignored.
+"set" button does. A cookie naming no palette is ignored. The box's
+second line is the [decor](#the-decor): none, static or dynamic, in the
+cookie `decor` the same way (dynamic, the default, as no cookie).
+
+## The decor
+
+A few of the game's entities on the pages, drawn from `web/sprites.svg`
+(a community sprite sheet, built in): a piece of gold between the top
+bar's links and between the Links box's; a floor guard standing on the
+bar; a zap drone inside the [frame](#the-frame) (none without it), which
+gets a lane of one tile inside it (the body's padding, 24 px); a
+deathball. They are one tile each as in a level, a game unit a pixel (the
+bar and the frame are a tile thick), and never take the pointer.
+
+The sheet's sprites are `<g id="...">` groups in its `<defs>`, coloured
+through CSS variables that its `:root` sets (vasquez's colours). The pages
+allow no inline styles (the `Content-Security-Policy`), so `web/decor.h`
+turns each sprite's `style` attributes into classes (`d0`, `d1`, ...: a
+class a distinct style) and the theme (`/theme.css`) gets the rules, and
+the variables: those the game has in its palettes from the visitor's
+palette, the others as the sheet sets them. Each of those below is the
+sheet's own colour in the game's vasquez:
+
+| Variables | Swatch | Indexes |
+|---|---|---|
+| `--tiles-interior`, `--tiles-exterior`, `--tiles-background` | BACKGROUND | 0, 1, 2 |
+| `--mine-exterior`, `--mine-interior` | ENTITY_MINE | 0, 1 |
+| `--gold-interior`, `--gold-exterior`, `--gold-shine` | ENTITY_GOLD | 0, 1, 2 |
+| `--zap-drone-interior`, `--zap-drone-exterior` | ENTITY_DRONE_ZAP | 0, 1 |
+| `--chaser-drone-interior`, `--chaser-drone-exterior` | ENTITY_DRONE_CHASER | 0, 1 |
+| `--floorguard-interior`, `--floorguard-eye` | ENTITY_FLOOR_GUARD | 0, 1 |
+| `--deathball-inner`, `--deathball-middle`, `--deathball-outer` | ENTITY_BAT (the deathball) | 0, 1, 2 |
+
+(`apipp_tests --palette NAME` lists a palette's every colour.)
+
+*Dynamic* (the default): site.js moves them as the game does (the
+reconstruction's `src/physics/entities`; 60 ticks a second; the animation
+rates from the game's `npp.vars`):
+
+| Entity | Here | In the game |
+|---|---|---|
+| floor guard | waits 1.5-7 s (1-4 s at first), then charges 2-7 tiles left or right (within the bar) at 24/7 px a tick and stops dead; its eye, a capsule, stretches where it goes | `EntityFloorGuard`: charges at a ninja level with it, stops at a wall; the eye at `anim_floor_guard_eye_move_rate` (16/s), back at half |
+| zap drone | 8/7 px a tick along the lane, the frame always on the same side, clockwise or not (at random), from a random place; at a corner the rest of its step goes the new way; its body turns at 12/s towards its heading | `EntityDroneZap`, a drone that turns one way first (`DRONE_MOVELIST`); `updateTurn` at `anim_drone_turn_rate` |
+| deathball | after the pointer: 0.04 px a tick² towards it, speed eased towards 0.85 (it settles at 1.21 while steering), 0.95 a tick slower without one (the pointer out of the window); it bounces off the window's edges (twice as hard above 1.35 a tick); its rings spin faster the nearer it is | `EntityBat`, after the nearest ninja, off the level's tiles; `anim_bat_mid_rot_rate` 3.25, `anim_bat_out_rot_rate` -5.3333 |
+
+*Static*: the same, placed at random (the deathball on the page's first
+screen) and left there. *None*: no decor, the pages as before 0.21.0.
+Without the script, the floor guard and the drone stay at their start
+(the left ends) and the deathball is not shown.
 
 ## The frame
 
 `[web] frame` (on by default): a frame of tiles around the pages, in the
 tiles' colour (`solid`, outlined with `border`), as thick as the top bar
 (one tile, 24 px; half on screens under 500 px). It is the body's border,
-and the body is positioned, so the game's entities can be drawn on it
-later.
+and the body is positioned: the decor's drone goes round inside it.
 
 ## Colours
 
@@ -677,10 +724,14 @@ database.
 The bar's *players*: every archived player (a row of `players`, 39,538 on
 the test database; those seen only as a map's author or a blacklist entry
 too): ID, name (a link to their page; *player N* until seen), scores
-(their vanilla scores, as on their page), first seen and last seen (their
-earliest and latest archived run's time, userlevel runs' included;
-*never* without runs). The header counts them. By ID at first, the
-newest first; a column's header sorts by it (`?sort=id|name|scores|first|last`,
+(their vanilla scores, as on their page; a link to their best runs in the
+scores function, `/scores?player=N&obsolete=0`, levels first, the others
+by its type), userlevel scores (the scores function has no userlevels: no
+link, as on their page), maps (a link to their maps in the search,
+`/search?in=userlevels&author=N`), first seen and last seen (their
+earliest and latest archived run's or map's time, userlevel runs'
+included; *never* with neither). A count of 0 links nowhere. The header counts them. By ID at first, the
+newest first; a column's header sorts by it (`?sort=id|name|scores|userlevel_scores|maps|first|last`,
 `&order=asc|desc`; a click on the current one turns the order; name at
 first ascending, the others descending); equal values go by ID the same
 way. Paged as the rankings are: the page has a block of 100, site.js asks
@@ -694,6 +745,26 @@ primary key) and 23-70 ms by the others (a sort of the table each time).
 Indexes on the four columns (tried) made the first pages 8-9 ms but the
 deep blocks no faster (an offset still walks the index), so there are
 none.
+
+## Checked (0.21.0, 2027-01-02)
+
+The test database upgraded to schema 13 (7 s). Every player's five
+figures equal independent SQL over the four scores tables and
+`userlevels` (39,538 players, 30,673 with runs or maps; 1,690,727 vanilla
+scores, 5,149 userlevel scores, 125,175 maps). 14,961 players are now
+first seen before the archive began (a map of theirs). `apipp_tests
+--players-check` on the scratch database: 7 of 7, with a map (its time
+the first seen) and a userlevel run.
+
+The decor in Chrome (1400 x 900), no console message (no CSP refusal):
+dynamic, the floor guard charged 4, 5 and 3 tiles and its eye stretched
+right while it did; the drone went down the lane 12 px inside the frame
+at 69 px/s (8/7 a tick), turned at the corner and on along the bottom
+(anticlockwise); the deathball went for the pointer at 73 px/s (the
+game's 1.21 a tick) and circled it, its rings turning faster as it
+neared. Static: nothing moved in 2 s. The classic palette: the floor
+guard, its eye and the gold in classic's colours. None: no sprite, no
+gold. The players list sorted by maps, its links.
 
 ## Checked (0.20.0, 2027-01-02)
 

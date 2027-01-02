@@ -68,6 +68,7 @@ bool readFile(const std::string& path, std::string& out)
 }
 
 const char* const kCookie = "palette";
+const char* const kDecorCookie = "decor";
 
 std::string percentEncode(const std::string& s)
 {
@@ -142,7 +143,7 @@ bool boardId(const httplib::Request& req, uint32_t& id)
 
 } // namespace
 
-int cookiePalette(const std::string& header)
+std::string cookieValue(const std::string& header, const std::string& cookie)
 {
 	// "a=b; palette=solarized%20dark; c=d"
 	size_t at = 0;
@@ -151,14 +152,27 @@ int cookiePalette(const std::string& header)
 		std::string pair = header.substr(at, end - at);
 		const size_t first = pair.find_first_not_of(' ');
 		pair = first == std::string::npos ? std::string() : pair.substr(first);
-		const std::string name = std::string(kCookie) + "=";
+		const std::string name = cookie + "=";
 		if (pair.compare(0, name.size(), name) == 0) {
 			const std::string value = percentDecode(pair.substr(name.size()));
-			return value.empty() || value.size() > 64 ? -1 : paletteIndex(value);
+			return value.size() > 64 ? std::string() : value;
 		}
 		at = end + 1;
 	}
-	return -1;
+	return "";
+}
+
+int cookiePalette(const std::string& header)
+{
+	const std::string value = cookieValue(header, kCookie);
+	return value.empty() ? -1 : paletteIndex(value);
+}
+
+Decor cookieDecor(const std::string& header)
+{
+	Decor d = Decor::Dynamic;
+	parseDecor(cookieValue(header, kDecorCookie), d);
+	return d;
 }
 
 bool safeBack(const std::string& back)
@@ -301,7 +315,9 @@ void WebServer::setWeb(const app::Config::Web& web)
 Site WebServer::siteFor(const httplib::Request& req, const Look& look) const
 {
 	Site site = look.site;
-	const int p = cookiePalette(req.get_header_value("Cookie"));
+	const std::string cookies = req.get_header_value("Cookie");
+	site.decor = cookieDecor(cookies);
+	const int p = cookiePalette(cookies);
 	if (p >= 0) {
 		site.palette = paletteName(p);
 		site.themeUrl = look.themeUrls[static_cast<size_t>(p)];
@@ -400,6 +416,13 @@ void WebServer::routes()
 	// The visitor's settings: a cookie, then back to the page they were on.
 	s.Get("/config", [this, page](const httplib::Request& req, httplib::Response& res) {
 		const std::string back = req.get_param_value("back");
+		const std::string flags = std::string("; Path=/; SameSite=Lax; HttpOnly") + (config_.web.tlsCert.empty() ? "" : "; Secure");
+		Decor decor = Decor::Dynamic;
+		if (req.has_param("decor") && !parseDecor(req.get_param_value("decor"), decor)) {
+			const Site site = siteFor(req, *look());
+			page(res, site, messagePage(site, side(), 400, "config", "", "The decor is none, static or dynamic."));
+			return;
+		}
 		if (req.has_param("palette")) {
 			const std::string name = req.get_param_value("palette");
 			const int p = name.empty() ? -1 : paletteIndex(name);
@@ -408,9 +431,13 @@ void WebServer::routes()
 				page(res, site, messagePage(site, side(), 400, "config", "", "There is no palette by that name."));
 				return;
 			}
-			const std::string flags = std::string("; Path=/; SameSite=Lax; HttpOnly") + (config_.web.tlsCert.empty() ? "" : "; Secure");
 			res.set_header("Set-Cookie", p < 0 ? std::string(kCookie) + "=" + flags + "; Max-Age=0"
 				: std::string(kCookie) + "=" + percentEncode(paletteName(p)) + flags + "; Max-Age=31536000");
+		}
+		// (The default, dynamic, as no cookie.)
+		if (req.has_param("decor")) {
+			res.set_header("Set-Cookie", decor == Decor::Dynamic ? std::string(kDecorCookie) + "=" + flags + "; Max-Age=0"
+				: std::string(kDecorCookie) + "=" + decorName(decor) + flags + "; Max-Age=31536000");
 		}
 		res.set_header("Cache-Control", "no-store");
 		res.set_redirect(safeBack(back) ? back : "/", 303);

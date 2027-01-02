@@ -1,0 +1,314 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 396 396" style="width:396px;height:396px;background-color:#8c9487;">
+	<defs>
+		<style>
+			:root {
+				--tiles-interior: #4F564D;
+				--tiles-exterior: #4F564D;
+				--tiles-background: #8C9487;
+
+				--ninja: #000000;
+
+				--mine-exterior: #910A46;
+				--mine-interior: #9A3763;
+
+				--gold-interior: #EDDC54;
+				--gold-exterior: #DF9B43;
+				--gold-shine: #FFFEFB;
+
+				--exit-door-interior: #B9C3B2;
+				--exit-door-exterior: #323323;
+
+				--exit-switch-interior: #8C9487;
+				--exit-switch-exterior: #323323;
+				--exit-switch-center: #FFFFFF;
+
+				--standard-door: #C2CEB1;
+
+				--locked-door-bar: #323323;
+				--locked-door-center: #C2CEB1;
+
+				--locked-switch-exterior: #323323;
+				--locked-switch-interior: #8C9487;
+				--locked-switch-center: #000000;
+
+				--trap-door-bar: #323323;
+				--trap-door-center: #C2CEB1;
+
+				--trap-switch-exterior: #323323;
+				--trap-switch-interior: #8C9487;
+
+				--launchpad-large: #999999;
+				--launchpad-small: #000000;
+
+				--oneway-panel-large: #3C413B;
+				--oneway-panel-small: #6D7668;
+
+				--chaingun-drone-interior: #707070;
+				--chaingun-drone-exterior: #000000;
+
+				--laser-drone-exterior: #000000;
+
+				--zap-drone-exterior: #202020;
+				--zap-drone-interior: #48C1C8;
+
+				--chaser-drone-exterior: #202020;
+				--chaser-drone-interior: #48C1C8;
+
+				--floorguard-interior: #000000;
+				--floorguard-eye: #910A46;
+
+				--bounceblock-exterior: #000000;
+				--bounceblock-interior: #798076;
+
+				--rocket-turret-border: #000000;
+				--rocket-turret-center: #910A46;
+
+				--gauss-turret-border: #000000;
+				--gauss-turret-center: #910A46;
+
+				--thwump-exterior: #4D4D4D;
+				--thwump-interior: #798076;
+				--thwump-ray: #48C1C8;
+
+				--evil-ninja: #000000;
+
+				--laser-turret: #000000;
+
+				--boost-pad: #000000;
+
+				--deathball-inner: #3F1CB2;
+				--deathball-middle: #5F0D6B;
+				--deathball-outer: #9100A4;
+
+				--mini-drone-interior: #48C1C8;
+				--mini-drone-exterior: #202020;
+
+				--shove-thwump-interior: #4F564D;
+				--shove-thwump-exterior: #000000;
+				--shove-thwump-ray: #48C1C8;
+
+				--eyebat: #FFFFFF;
+			}
+		</style>
+
+		<!-- ### tiles #################################################### -->
+		<path id="tile00" d="" style="fill:var(--tiles-interior);"/>
+		<path id="tile01" d="M0 0V44H44V0Z" style="fill:var(--tiles-interior);"/>
+		<path id="tile02" d="M0 0V22H44V0Z" style="fill:var(--tiles-interior);"/>
+		<path id="tile03" d="M22 0V44H44V0Z" style="fill:var(--tiles-interior);"/>
+		<path id="tile04" d="M0 22V44H44V22Z" style="fill:var(--tiles-interior);"/>
+		<path id="tile05" d="M0 0V44H22V0Z" style="fill:var(--tiles-interior);"/>
+		<path id="tile06" d="M44 0H0V44Z" style="fill:var(--tiles-interior);"/>
+		<path id="tile07" d="M0 0H44V44Z" style="fill:var(--tiles-interior);"/>
+		<path id="tile08" d="M44 0V44H0Z" style="fill:var(--tiles-interior);"/>
+		<path id="tile09" d="M0 0V44H44Z" style="fill:var(--tiles-interior);"/>
+		<path id="tile0a" d="M0 0V44A44 44 0 0 0 44 0Z" style="fill:var(--tiles-interior);"/>
+		<path id="tile0b" d="M0 0A44 44 0 0 0 44 44V0Z" style="fill:var(--tiles-interior);"/>
+		<path id="tile0c" d="M44 0A44 44 0 0 0 0 44H44Z" style="fill:var(--tiles-interior);"/>
+		<path id="tile0d" d="M0 0A44 44 0 0 1 44 44H0Z" style="fill:var(--tiles-interior);"/>
+		<path id="tile0e" d="M0 0V44A44 44 0 0 1 44 0Z" style="fill:var(--tiles-interior);"/>
+		<path id="tile0f" d="M0 0A44 44 0 0 1 44 44V0Z" style="fill:var(--tiles-interior);"/>
+		<path id="tile10" d="M44 0A44 44 0 0 1 0 44H44Z" style="fill:var(--tiles-interior);"/>
+		<path id="tile11" d="M0 0A44 44 0 0 0 44 44H0Z" style="fill:var(--tiles-interior);"/>
+		<path id="tile12" d="M0 22V0H44Z" style="fill:var(--tiles-interior);"/>
+		<path id="tile13" d="M0 0H44V22Z" style="fill:var(--tiles-interior);"/>
+		<path id="tile14" d="M0 44H44V22Z" style="fill:var(--tiles-interior);"/>
+		<path id="tile15" d="M0 22V44H44Z" style="fill:var(--tiles-interior);"/>
+		<path id="tile16" d="M0 44V0H44V22Z" style="fill:var(--tiles-interior);"/>
+		<path id="tile17" d="M0 22V0H44V44Z" style="fill:var(--tiles-interior);"/>
+		<path id="tile18" d="M0 22V44H44V0Z" style="fill:var(--tiles-interior);"/>
+		<path id="tile19" d="M0 0V44H44V22Z" style="fill:var(--tiles-interior);"/>
+		<path id="tile1a" d="M22 0H0V44Z" style="fill:var(--tiles-interior);"/>
+		<path id="tile1b" d="M22 0H44V44Z" style="fill:var(--tiles-interior);"/>
+		<path id="tile1c" d="M44 0V44H22Z" style="fill:var(--tiles-interior);"/>
+		<path id="tile1d" d="M0 0V44H22Z" style="fill:var(--tiles-interior);"/>
+		<path id="tile1e" d="M44 0H0V44H22Z" style="fill:var(--tiles-interior);"/>
+		<path id="tile1f" d="M0 0H44V44H22Z" style="fill:var(--tiles-interior);"/>
+		<path id="tile20" d="M22 0H44V44H0Z" style="fill:var(--tiles-interior);"/>
+		<path id="tile21" d="M22 0H0V44H44Z" style="fill:var(--tiles-interior);"/>
+
+		<!-- ### objects ################################################## -->
+		<g id="ninja">
+			<path d="M-4-18L2-17M-2 -13V7L-7 16M-2-4L3 4V16M-6-2V-9L-1-13L1 -6L4-2" style="fill:none;stroke:var(--ninja);stroke-width:2.5px;stroke-linecap:round;"/>
+		</g>
+		<g id="mine">
+			<path d="M0 -8V8M-8 0H8M-5.5-5.5L5.5 5.5M-5.5 5.5L5.5-5.5" style="fill:none;stroke-width:3px;stroke-linecap:round;stroke:var(--mine-exterior);"/>
+			<circle cx="0" cy="0" r="5" style="fill:var(--mine-exterior);"/>
+			<circle cx="0" cy="0" r="4" style="fill:var(--mine-interior);"/>
+		</g>
+		<g id="gold">
+			<rect x="-8" y="-8" width="16" height="16" rx="2" style="fill:var(--gold-exterior);"/>
+			<rect x="-4.5" y="-4.5" width="9" height="9" style="fill:var(--gold-interior);"/>
+			<path d="M1-2L4-5" style="fill:none;stroke:var(--gold-shine);stroke-width:3px;stroke-linecap:round;"/>
+		</g>
+		<g id="exit-door">
+			<path d="M-21-16L-16-21H16L21-16V16L16 21H-16L-21 16ZM0-21V21" style="fill:var(--exit-door-interior);stroke:var(--exit-door-exterior);stroke-width:3px;"/>
+			<path d="M-21 0V16L-16 21H16L21 16V0" style="fill:none;stroke:var(--exit-door-exterior);stroke-width:6px;stroke-linecap:round;"/>
+		</g>
+		<g id="exit-switch">
+			<path d="M-8-9H8L12-5V5L8 9H-8L-12 5V-5Z" style="fill:var(--exit-switch-interior);stroke:var(--exit-switch-exterior);stroke-width:3px;"/>
+			<rect x="-3" y="-3" width="6" height="6" style="fill:none;stroke-width:2px;stroke:var(--exit-switch-center);"/>
+		</g>
+		<g id="standard-door">
+			<path d="M0-21V21" style="fill:none;stroke-width:3px;stroke:var(--standard-door);stroke-linecap:round;"/>
+		</g>
+		<g id="locked-door">
+			<path d="M0-21V21" style="fill:none;stroke-width:3px;stroke:var(--locked-door-bar);stroke-linecap:round;"/>
+			<path d="M0-8V8" style="fill:none;stroke-width:7px;stroke:var(--locked-door-center);stroke-linecap:round;"/>
+		</g>
+		<g id="locked-switch">
+			<path d="M-8-8H7V7H-8Z" style="fill:var(--locked-switch-interior);stroke-width:2.5px;stroke:var(--locked-switch-exterior);"/>
+			<path d="M-4-1H3" style="fill:none;stroke-width:2.5px;stroke-linecap:round;stroke:var(--locked-switch-center);"/>
+		</g>
+		<g id="trap-door">
+			<path d="M0-21V21" style="fill:none;stroke-width:3px;stroke:var(--trap-door-bar);stroke-linecap:round;"/>
+			<path d="M0-8V-12M0 8V12" style="fill:none;stroke-width:7px;stroke:var(--trap-door-center);stroke-linecap:round;"/>
+		</g>
+		<g id="trap-switch">
+			<path d="M-4-4H4V4H-4Z" style="fill:var(--trap-switch-interior);stroke-width:2.5px;stroke:var(--trap-switch-exterior);"/>
+		</g>
+		<g id="launchpad">
+			<path d="M1-10V10" style="fill:none;stroke-width:2.5px;stroke-linecap:round;stroke:var(--launchpad-large);"/>
+			<path d="M4-8V8" style="fill:none;stroke-width:2.5px;stroke-linecap:round;stroke:var(--launchpad-small);"/>
+		</g>
+		<g id="oneway-panel">
+			<path d="M-1-21V21" style="fill:none;stroke-width:3px;stroke:var(--oneway-panel-large);stroke-linecap:round;"/>
+			<path d="M-7.5-15V15" style="fill:none;stroke-width:3px;stroke:var(--oneway-panel-small);stroke-linecap:round;"/>
+		</g>
+		<g id="chaingun-drone">
+			<path d="M15 -7V7L7 15H-7L-15 7V-7L-7-15H7Z" style="fill:var(--chaingun-drone-interior);stroke-width:3px;stroke:var(--chaingun-drone-exterior);"/>
+			<path d="M0 15H-7L-15 7V-7L-7-15H0" style="fill:none;stroke-width:6px;stroke-linecap:round;stroke:var(--chaingun-drone-exterior);"/>
+			<path d="M-6-4H8V4H-6Z" style="fill:var(--chaingun-drone-exterior);"/>
+		</g>
+		<g id="laser-drone">
+			<path d="M15 -7V7L7 15H-7L-15 7V-7L-7-15H7Z" style="fill:none;stroke-width:3px;stroke:var(--laser-drone-exterior);"/>
+			<path d="M0 15H-7L-15 7V-7L-7-15H0" style="fill:none;stroke-width:6px;stroke-linecap:round;stroke:var(--laser-drone-exterior);"/>
+			<path d="M4 0H6" style="fill:none;stroke-width:6px;stroke-linecap:round;stroke:var(--laser-drone-exterior);"/>
+		</g>
+		<g id="zap-drone">
+			<path d="M15 -7V7L7 15H-7L-15 7V-7L-7-15H7Z" style="fill:var(--zap-drone-interior);stroke-width:3px;stroke:var(--zap-drone-exterior);"/>
+			<path d="M0 15H-7L-15 7V-7L-7-15H0" style="fill:none;stroke-width:6px;stroke-linecap:round;stroke:var(--zap-drone-exterior);"/>
+			<path d="M4 0H14" style="fill:none;stroke-width:6px;stroke-linecap:round;stroke:var(--zap-drone-exterior);"/>
+		</g>
+		<g id="chaser-drone">
+			<path d="M15 -7V7L7 15H-7L-15 7V-7L-7-15H7Z" style="fill:var(--chaser-drone-interior);stroke-width:3px;stroke:var(--chaser-drone-exterior);"/>
+			<path d="M0 15H-7L-15 7V-7L-7-15H0" style="fill:none;stroke-width:6px;stroke-linecap:round;stroke:var(--chaser-drone-exterior);"/>
+			<circle cx="0" cy="0" r="6" style="fill:var(--chaser-drone-exterior);"/>
+			<path d="M0-6H14V6H0Z" style="fill:var(--chaser-drone-exterior);"/>
+		</g>
+		<g id="floorguard">
+			<path d="M-12 3L-6-3H6L12 3V20H7L4 17H-4L-7 20H-12Z" style="fill:var(--floorguard-interior);"/>
+			<circle cx="0" cy="7" r="3" style="fill:var(--floorguard-eye);"/>
+		</g>
+		<g id="bounceblock">
+			<path d="M-18.5-18.5H18.5V18.5H-18.5Z" style="fill:var(--bounceblock-interior);"/>
+			<path d="M-17 3V-3M-17-13V-17H-13M-3-17H3M13-17H17V-13M17-3V3M17 13V17H13M3 17H-3M-13 17H-17V13" style="fill:none;stroke-width:3px;stroke-linecap:round;stroke:var(--bounceblock-exterior);"/>
+		</g>
+		<g id="rocket-turret">
+			<path d="M-10 4A11 11 0 0 0 10 4M-10-4A11 11 0 0 1 10-4" style="fill:none;stroke-width:3px;stroke-linecap:round;stroke:var(--rocket-turret-border);"/>
+			<path d="M-4 0H4" style="fill:none;stroke-width:3px;stroke-linecap:round;stroke:var(--rocket-turret-center);"/>
+		</g>
+		<g id="gauss-turret">
+			<path d="M-11 0A11 11 0 0 0 11 0" style="fill:none;stroke-width:3px;stroke-linecap:round;stroke:var(--gauss-turret-border);"/>
+			<path d="M-11 0A11 11 0 0 1 11 0" style="fill:none;stroke-width:6px;stroke-linecap:round;stroke:var(--gauss-turret-border);"/>
+			<circle cx="0" cy="0" r="5" style="fill:var(--gauss-turret-center);"/>
+		</g>
+		<g id="thwump">
+			<path d="M-17-17H17V17H-17Z" style="fill:var(--thwump-interior);"/>
+			<path d="M17-17V17" style="fill:none;stroke-width:3px;stroke:var(--thwump-ray);"/>
+			<path d="M17-17H-17V17H17" style="fill:none;stroke-width:3px;stroke-linecap:round;stroke:var(--thwump-exterior);"/>
+			<path d="M-2-15H-15V15H-2" style="fill:none;stroke-width:6px;stroke-linecap:round;stroke:var(--thwump-exterior);"/>
+		</g>
+		<g id="evil-ninja">
+			<path d="M-15 9V0L-12-3M-17-4L-11-10H-7M-10-15H0L2-13M4-17L10-9V-7M14-10V-1L11 2M16 3L9 10H6M9 14H0L-3 11M-4 16L-10 10V6" style="fill:none;stroke-width:3px;stroke-linecap:round;stroke:var(--evil-ninja);"/>
+		</g>
+		<g id="laser-turret">
+			<path d="M5.7 5.7A8 8 0 1 1 5.7-5.7" style="fill:none;stroke-width:4px;stroke-linecap:round;stroke:var(--laser-turret);"/>
+			<circle cx="0" cy="0" r="2" style="fill:var(--laser-turret);"/>
+		</g>
+		<g id="boost-pad">
+			<path d="M-10 6L-6 10M-10-2L2 10M-10-10L10 10M-2-10L10 2M6-10L10-6" style="fill:none;stroke-width:3px;stroke-linecap:round;stroke:var(--boost-pad);"/>
+		</g>
+		<g id="deathball">
+			<circle cx="0" cy="0" r="3" style="fill:var(--deathball-inner);"/>
+			<path d="M5.7 5.7A8 8 0 1 1 5.7-5.7" style="fill:none;stroke-width:5px;stroke-linecap:round;stroke:var(--deathball-middle);"/>
+			<path d="M-9.2 -9.2A13 13 0 1 0 9.2-9.2" style="fill:none;stroke-width:3px;stroke-linecap:round;stroke:var(--deathball-outer);"/>
+		</g>
+		<g id="mini-drone">
+			<circle cx="0" cy="0" r="6" style="fill:var(--mini-drone-interior);stroke-width:2px;stroke:var(--mini-drone-exterior);"/>
+			<path d="M0-6A6 6 0 0 0 0 6" style="fill:none;stroke-width:4px;stroke-linecap:round;stroke:var(--mini-drone-exterior);"/>
+		</g>
+		<g id="shove-thwump">
+			<path d="M-21-21H21V21H-21ZM0-21V21M-21 0H21" style="fill:none;stroke-width:3px;stroke-linecap:round;stroke:var(--shove-thwump-exterior);"/>
+			<path d="M-11-21H11M-11 21H11M-21-11V11M21-11V11" style="fill:none;stroke-width:6px;stroke-linecap:round;stroke:var(--shove-thwump-exterior);"/>
+			<path d="M-11-11H11V11H-11Z" style="fill:var(--shove-thwump-interior);stroke-width:3px;stroke:var(--shove-thwump-ray);"/>
+		</g>
+		<g id="eyebat">
+			<circle cx="0" cy="0" r="9" style="fill:var(--eyebat);"/>
+		</g>
+	</defs>
+	<use x="0" y="0" xlink:href="#tile00"/>
+	<use x="44" y="0" xlink:href="#tile01"/>
+	<use x="88" y="0" xlink:href="#tile02"/>
+	<use x="132" y="0" xlink:href="#tile03"/>
+	<use x="176" y="0" xlink:href="#tile04"/>
+	<use x="220" y="0" xlink:href="#tile05"/>
+	<use x="264" y="0" xlink:href="#tile06"/>
+	<use x="308" y="0" xlink:href="#tile07"/>
+	<use x="352" y="0" xlink:href="#tile08"/>
+	<use x="0" y="44" xlink:href="#tile09"/>
+	<use x="44" y="44" xlink:href="#tile0a"/>
+	<use x="88" y="44" xlink:href="#tile0b"/>
+	<use x="132" y="44" xlink:href="#tile0c"/>
+	<use x="176" y="44" xlink:href="#tile0d"/>
+	<use x="220" y="44" xlink:href="#tile0e"/>
+	<use x="264" y="44" xlink:href="#tile0f"/>
+	<use x="308" y="44" xlink:href="#tile10"/>
+	<use x="352" y="44" xlink:href="#tile11"/>
+	<use x="0" y="88" xlink:href="#tile12"/>
+	<use x="44" y="88" xlink:href="#tile13"/>
+	<use x="88" y="88" xlink:href="#tile14"/>
+	<use x="132" y="88" xlink:href="#tile15"/>
+	<use x="176" y="88" xlink:href="#tile16"/>
+	<use x="220" y="88" xlink:href="#tile17"/>
+	<use x="264" y="88" xlink:href="#tile18"/>
+	<use x="308" y="88" xlink:href="#tile19"/>
+	<use x="352" y="88" xlink:href="#tile1a"/>
+	<use x="0" y="132" xlink:href="#tile1b"/>
+	<use x="44" y="132" xlink:href="#tile1c"/>
+	<use x="88" y="132" xlink:href="#tile1d"/>
+	<use x="132" y="132" xlink:href="#tile1e"/>
+	<use x="176" y="132" xlink:href="#tile1f"/>
+	<use x="220" y="132" xlink:href="#tile20"/>
+	<use x="264" y="132" xlink:href="#tile21"/>
+	<g style="transform:translate(22px,22px);">
+		<use x="308" y="132" xlink:href="#ninja"/>
+		<use x="352" y="132" xlink:href="#mine"/>
+		<use x="0" y="176" xlink:href="#gold"/>
+		<use x="44" y="176" xlink:href="#exit-door"/>
+		<use x="88" y="176" xlink:href="#exit-switch"/>
+		<use x="132" y="176" xlink:href="#standard-door"/>
+		<use x="176" y="176" xlink:href="#locked-door"/>
+		<use x="220" y="176" xlink:href="#locked-switch"/>
+		<use x="264" y="176" xlink:href="#trap-door"/>
+		<use x="308" y="176" xlink:href="#trap-switch"/>
+		<use x="352" y="176" xlink:href="#launchpad"/>
+		<use x="0" y="220" xlink:href="#oneway-panel"/>
+		<use x="44" y="220" xlink:href="#chaingun-drone"/>
+		<use x="88" y="220" xlink:href="#laser-drone"/>
+		<use x="132" y="220" xlink:href="#zap-drone"/>
+		<use x="176" y="220" xlink:href="#chaser-drone"/>
+		<use x="220" y="220" xlink:href="#floorguard"/>
+		<use x="264" y="220" xlink:href="#bounceblock"/>
+		<use x="308" y="220" xlink:href="#rocket-turret"/>
+		<use x="352" y="220" xlink:href="#gauss-turret"/>
+		<use x="0" y="264" xlink:href="#thwump"/>
+		<use x="44" y="264" xlink:href="#evil-ninja"/>
+		<use x="88" y="264" xlink:href="#laser-turret"/>
+		<use x="132" y="264" xlink:href="#boost-pad"/>
+		<use x="176" y="264" xlink:href="#deathball"/>
+		<use x="220" y="264" xlink:href="#mini-drone"/>
+		<use x="264" y="264" xlink:href="#eyebat"/>
+		<use x="308" y="264" xlink:href="#shove-thwump"/>
+	</g>
+</svg>

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(apipp VERSION 0.20.0 LANGUAGES CXX)
+project(apipp VERSION 0.21.0 LANGUAGES CXX)
 
 # API++: a third-party API server for N++. One executable, `apipp`.
 #
@@ -178,6 +178,15 @@ add_custom_command(OUTPUT ${APIPP_WEB_SCRIPT_CPP}
     DEPENDS ${APIPP_WEB_SCRIPT} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed.cmake
     COMMENT "Building the script in")
 
+# ... its sprites (web/sprites.svg: the decor's, web/decor.h) ...
+set(APIPP_WEB_SPRITES ${CMAKE_CURRENT_SOURCE_DIR}/web/sprites.svg)
+set(APIPP_WEB_SPRITES_CPP ${CMAKE_CURRENT_BINARY_DIR}/web_sprites.cpp)
+add_custom_command(OUTPUT ${APIPP_WEB_SPRITES_CPP}
+    COMMAND ${CMAKE_COMMAND} -DINPUT=${APIPP_WEB_SPRITES} -DOUTPUT=${APIPP_WEB_SPRITES_CPP} -DNAME=apipp_web_sprites
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed.cmake
+    DEPENDS ${APIPP_WEB_SPRITES} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed.cmake
+    COMMENT "Building the sprites in")
+
 # ... and its icon (web/favicon.ico).
 set(APIPP_WEB_ICON ${CMAKE_CURRENT_SOURCE_DIR}/web/favicon.ico)
 set(APIPP_WEB_ICON_CPP ${CMAKE_CURRENT_BINARY_DIR}/web_icon.cpp)
@@ -240,6 +249,7 @@ add_library(apipp_core STATIC
     src/web/campaign.cpp
     src/web/spreads.cpp
     src/web/data.cpp
+    src/web/decor.cpp
     src/web/palettes.cpp
     src/web/players.cpp
     src/web/playerlist.cpp
@@ -253,6 +263,7 @@ add_library(apipp_core STATIC
     ${APIPP_WEB_STYLE_CPP}
     ${APIPP_WEB_SCRIPT_CPP}
     ${APIPP_WEB_ICON_CPP}
+    ${APIPP_WEB_SPRITES_CPP}
     ${APIPP_FIXTURE_CPP}
     ${APIPP_BUILD_TIME_CPP})
 add_dependencies(apipp_core apipp_build_time)

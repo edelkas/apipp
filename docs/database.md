@@ -22,7 +22,8 @@ Conventions:
 - `scores` columns are denormalized: the count of non-obsolete scores of
   players not blacklisted, kept up to date ([scores.md](scores.md)).
 
-Schema version 12. Version 11 had no `vanilla_scores`, `first_seen` or
+Schema version 13. Version 12 had no `userlevel_scores` or `maps` on
+`players` (and its first and last seen counted runs only); version 11 had no `vanilla_scores`, `first_seen` or
 `last_seen` on `players`; version 10 had no `splits`, `part_scores` (episode and
 story runs) or `deaths` (story runs); version 9 had `ranking_tied` (`tied_rank`, board,
 `player_id`) where `ranking_tied_score` is; version 8 had no `gold` on the boards tables and had
@@ -145,19 +146,25 @@ levels the fixture's.
 | `name` | VARCHAR(64) NULL | the latest name seen; NULL until one is |
 | `name_truncated` | BOOLEAN | the name is a level list's 16-byte cut, the whole name not seen yet |
 | `vanilla_scores` | INT UNSIGNED | (schema 12) the official campaign's boards (levels, episodes, stories) with a run of theirs: their runs not obsolete, a player having one best run a board |
-| `first_seen`, `last_seen` | DATETIME NULL | (schema 12) the `timestamp` of their earliest and latest archived run, userlevel runs' included; NULL without runs |
+| `userlevel_scores` | INT UNSIGNED | (schema 13) the same over the userlevels |
+| `maps` | INT UNSIGNED | (schema 13) the userlevels they published |
+| `first_seen`, `last_seen` | DATETIME NULL | (schema 12) the earliest and latest `timestamp` of their archived runs (userlevel runs' included) and (schema 13) of their maps (when published); NULL with neither |
 
 A player gets a row when first seen in a score list, a replay or a level
-list, or when blacklisted. The last three columns are kept from the runs
-(`db/player_stats.h`), for the players function's list and its sorting:
+list, or when blacklisted. The last five columns are kept from the runs
+and maps (`db/player_stats.h`), for the players function's list and its sorting:
 counted over all runs, `MIN`/`MAX(timestamp)` by player takes a minute on
 the test database (1.7 million level runs; no index holds the times), the
 count 3 s. `scores::Keeper::archive` gives a batch one time (its runs'
 `timestamp`), widens the players' `first_seen`/`last_seen` to it and
 counts their boards again off `player_board`; unfolding a level run counts
-its player's again. The upgrade to 12, `apipp import` and the archive
-command's seeding count everyone's (`!fill-players`: 5 s on the test
-database).
+its player's again. A page of userlevels (`db::storeLevelList`) counts
+the maps of the authors of the maps it adds (or whose author or time
+changed) and widens their times to their maps'; a map's time or author
+changing back, which the server does not do, would leave a time only
+widened until the next recount. The upgrades to 12 and 13, `apipp import`
+and the archive command's seeding count everyone's (`!fill-players`: 5 s
+on the test database, 7 s with the maps).
 
 ## aliases
 

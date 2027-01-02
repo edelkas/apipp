@@ -124,8 +124,15 @@ Box configBox(const Site& site)
 			escape(name) + "</option>";
 	}
 	palettes += "</select>";
+	// The decor: the game's entities on the pages, moving or not, or none.
+	std::string decor = "<span class=\"decor-choice\" title=\"the game's floor guard, drone and deathball on the pages\">decor";
+	for (Decor d : {Decor::None, Decor::Static, Decor::Dynamic}) {
+		decor += std::string(" <label><input type=\"radio\" name=\"decor\" value=\"") + decorName(d) + "\"" +
+			(d == site.decor ? " checked" : "") + "> " + decorName(d) + "</label>";
+	}
+	decor += "</span>";
 	return makeBox("Config",
-		row(cell("<form class=\"config\" action=\"/config\" method=\"get\"><label>palette " + palettes + "</label>"
+		row(cell("<form class=\"config\" action=\"/config\" method=\"get\"><label>palette " + palettes + "</label>" + decor +
 				 "<input type=\"hidden\" name=\"back\" value=\"" + escape(site.self.empty() ? "/" : site.self) + "\">"
 				 "<button type=\"submit\" id=\"config-set\">set</button></form>")),
 		1);
@@ -170,13 +177,20 @@ Box statsBox(const Stats& s)
 	return b;
 }
 
+// Between two links (the top bar's, the Links box's): a piece of gold
+// with the decor, else a space.
+std::string linkGap(const Site& site)
+{
+	return site.decor == Decor::None ? std::string(" ") : " " + spriteSvg("gold", "-11 -11 22 22", "class=\"sprite gold\"") + " ";
+}
+
 Box linksBox(const Site& site)
 {
 	std::string links;
 	for (const app::Config::Web::Link& l : site.links) {
-		links += "<a href=\"" + escape(l.url) + "\">" + escape(l.name) + "</a> ";
+		links += (links.empty() ? "" : linkGap(site)) + "<a href=\"" + escape(l.url) + "\">" + escape(l.name) + "</a>";
 	}
-	return makeBox("Links", row(cell(links, "bar")), 1);
+	return makeBox("Links", row(cell(links, "bar links")), 1);
 }
 
 std::string renderBox(const Box& b)
@@ -307,12 +321,33 @@ std::string renderPage(const Site& site, const Page& page)
 	if (!site.scriptUrl.empty()) {
 		html += "<script src=\"" + escape(site.scriptUrl) + "\" defer></script>\n";
 	}
-	html += std::string("</head>\n<body") + (site.frame ? " class=\"framed\"" : "") + ">\n<div id=\"logo\"><a href=\"/\">API++</a></div>\n<nav id=\"menu\">";
-	for (const Function& f : functions()) {
-		html += std::string("<a href=\"") + f.path + "\"" + (page.current == f.path ? " class=\"current\"" : "") +
-			">" + f.name + "</a> ";
+	// The body's classes: the frame, the decor (site.js moves it when dynamic).
+	std::string classes = site.frame ? "framed" : "";
+	if (site.decor != Decor::None) {
+		classes += std::string(classes.empty() ? "" : " ") + "decor decor-" + decorName(site.decor);
 	}
-	html += "</nav>\n<div id=\"columns\">\n";
+	html += "</head>\n<body" + (classes.empty() ? std::string() : " class=\"" + classes + "\"") +
+		">\n<div id=\"logo\"><a href=\"/\">API++</a></div>\n<nav id=\"menu\">";
+	bool first = true;
+	for (const Function& f : functions()) {
+		html += (first ? "" : linkGap(site)) + std::string("<a href=\"") + f.path + "\"" +
+			(page.current == f.path ? " class=\"current\"" : "") + ">" + f.name + "</a>";
+		first = false;
+	}
+	// The decor's entities: a floor guard on the bar, a zap drone inside the
+	// frame (none without it), a deathball after the pointer; one tile
+	// each, as in a level (site.js places them).
+	if (site.decor != Decor::None) {
+		html += spriteSvg("floorguard", "-22 -22 44 44", "id=\"floorguard\" class=\"sprite entity\"");
+	}
+	html += "</nav>\n";
+	if (site.decor != Decor::None) {
+		if (site.frame) {
+			html += spriteSvg("zap-drone", "-22 -22 44 44", "id=\"zap-drone\" class=\"sprite entity\"") + "\n";
+		}
+		html += spriteSvg("deathball", "-22 -22 44 44", "id=\"deathball\" class=\"sprite entity\"") + "\n";
+	}
+	html += "<div id=\"columns\">\n";
 	html += renderColumn("left", page.left);
 	html += renderColumn("middle", page.middle);
 	html += renderColumn("right", page.right);
@@ -349,7 +384,7 @@ std::string themeCss(const app::Config::Web& web, const Fonts& fonts, int palett
 	face(fonts.bold, "Sys-Bold.otf", "bold", "normal");
 	face(fonts.italic, "Sys-Italic.otf", "normal", "italic");
 	face(fonts.boldItalic, "Sys-BoldItalic.otf", "bold", "italic");
-	return css;
+	return css + decorCss(palette);
 }
 
 namespace {
@@ -1426,9 +1461,17 @@ std::string playerListRow(const PlayerRow& p, uint64_t place)
 	auto when = [](const std::string& t) {
 		return t.empty() ? std::string("<td class=\"dim\">never</td>") : dateCell(t);
 	};
-	return "<tr data-rank=\"" + std::to_string(place) + "\"><td class=\"n\">" + std::to_string(p.id) + "</td><td>" +
-		playerLink(p.id, p.name) + "</td><td class=\"n\">" + app::thousandsOf(p.scores) + "</td>" + when(p.first) +
-		when(p.last) + "</tr>\n";
+	// The counts link as the player's page does: their best runs in the
+	// scores function, their maps in the search (none: no link).
+	const std::string id = std::to_string(p.id);
+	auto link = [](const std::string& href, uint64_t n, const char* title) {
+		return n == 0 ? std::string("0") : "<a href=\"" + href + "\" title=\"" + title + "\">" + app::thousandsOf(n) + "</a>";
+	};
+	return "<tr data-rank=\"" + std::to_string(place) + "\"><td class=\"n\">" + id + "</td><td>" + playerLink(p.id, p.name) +
+		"</td><td class=\"n\">" + link("/scores?player=" + id + "&amp;obsolete=0" + (p.blacklisted ? "&amp;blacklisted=1" : ""),
+			p.scores, "their best runs, by type in the scores function") + "</td><td class=\"n\">" +
+		app::thousandsOf(p.userlevelScores) + "</td><td class=\"n\">" +
+		link("/search?in=userlevels&amp;author=" + id, p.maps, "their maps") + "</td>" + when(p.first) + when(p.last) + "</tr>\n";
 }
 
 } // namespace
@@ -1478,14 +1521,15 @@ Page playersListPage(const Site& site, const SideData& data, const PlayerListQue
 	b.own = true;
 	b.id = "players-list";
 	b.cls = "results board players";
-	b.rows = "<thead>\n<tr><th colspan=\"5\">Players: " + app::thousandsOf(n) + "</th></tr>\n<tr class=\"columns\" data-src=\"" +
+	b.rows = "<thead>\n<tr><th colspan=\"7\">Players: " + app::thousandsOf(n) + "</th></tr>\n<tr class=\"columns\" data-src=\"" +
 		"/players/block?" + escape(query) + "\" data-total=\"" + std::to_string(n) + "\" data-from=\"" + std::to_string(from) +
 		"\" data-start=\"" + std::to_string(start) + "\" data-block=\"" + std::to_string(kPlayerBlock) + "\" data-page=\"" +
 		std::to_string(pageSize) + "\">" + head(PlayerSort::Id, "ID", true) + head(PlayerSort::Name, "name", false) +
-		head(PlayerSort::Scores, "scores", true) + head(PlayerSort::First, "first seen", false) +
+		head(PlayerSort::Scores, "scores", true) + head(PlayerSort::UserlevelScores, "userlevel scores", true) +
+		head(PlayerSort::Maps, "maps", true) + head(PlayerSort::First, "first seen", false) +
 		head(PlayerSort::Last, "last seen", false) + "</tr>\n</thead>\n<tbody>\n" +
-		(n == 0 ? "<tr><td colspan=\"5\" class=\"dim\">No player archived yet.</td></tr>\n" : body) +
-		"</tbody>\n<tfoot><tr><td colspan=\"5\" class=\"bar pager\">" + pager + "</td></tr></tfoot>\n";
+		(n == 0 ? "<tr><td colspan=\"7\" class=\"dim\">No player archived yet.</td></tr>\n" : body) +
+		"</tbody>\n<tfoot><tr><td colspan=\"7\" class=\"bar pager\">" + pager + "</td></tr></tfoot>\n";
 	page.middle.push_back(b);
 	addSideBoxes(page, site, data);
 	return page;

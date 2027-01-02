@@ -44,6 +44,10 @@ const char* const kTables[] = {
 	// Kept from the runs (schema 12; db/player_stats.h): the campaign boards
 	// with a run of theirs, their earliest and latest run's timestamp.
 	" vanilla_scores INT UNSIGNED NOT NULL DEFAULT 0,"
+	// (schema 13: the userlevels' boards with a run of theirs, their maps;
+	// the times count the maps' too.)
+	" userlevel_scores INT UNSIGNED NOT NULL DEFAULT 0,"
+	" maps INT UNSIGNED NOT NULL DEFAULT 0,"
 	" first_seen DATETIME NULL,"
 	" last_seen DATETIME NULL)",
 
@@ -327,6 +331,13 @@ std::vector<std::vector<std::string>> upgradeSteps()
 			"+column players vanilla_scores INT UNSIGNED NOT NULL DEFAULT 0",
 			"+column players first_seen DATETIME NULL",
 			"+column players last_seen DATETIME NULL",
+			"!fill-players",
+		},
+		{
+			// 12 -> 13: their userlevel scores and maps; the maps' times in the
+			// first and last seen.
+			"+column players userlevel_scores INT UNSIGNED NOT NULL DEFAULT 0",
+			"+column players maps INT UNSIGNED NOT NULL DEFAULT 0",
 			"!fill-players",
 		},
 	};

@@ -6,9 +6,11 @@ namespace web {
 
 namespace {
 
-const char* const kSortNames[5] = {"id", "name", "scores", "first", "last"};
+const int kSorts = 7;
+const char* const kSortNames[kSorts] = {"id", "name", "scores", "userlevel_scores", "maps", "first", "last"};
 // The columns; ties by id, the same way.
-const char* const kSortColumns[5] = {"id", "name", "vanilla_scores", "first_seen", "last_seen"};
+const char* const kSortColumns[kSorts] = {"p.id", "p.name", "p.vanilla_scores", "p.userlevel_scores", "p.maps", "p.first_seen",
+	"p.last_seen"};
 
 std::string last(const std::multimap<std::string, std::string>& params, const char* key)
 {
@@ -31,14 +33,14 @@ bool parsePlayerListQuery(const std::multimap<std::string, std::string>& params,
 	const std::string sort = last(params, "sort"), order = last(params, "order");
 	if (!sort.empty()) {
 		bool known = false;
-		for (int i = 0; i < 5; i++) {
+		for (int i = 0; i < kSorts; i++) {
 			if (sort == kSortNames[i]) {
 				q.sort = static_cast<PlayerSort>(i);
 				known = true;
 			}
 		}
 		if (!known) {
-			error = "The players sort by id, name, scores, first or last (seen).";
+			error = "The players sort by id, name, scores, userlevel_scores, maps, first or last (seen).";
 			return false;
 		}
 		q.descending = q.sort != PlayerSort::Name;
@@ -67,17 +69,23 @@ std::vector<PlayerRow> readPlayerList(db::Connection& c, const PlayerListQuery& 
 		return out;
 	}
 	const std::string dir = q.descending ? " DESC" : " ASC";
-	const std::string order = q.sort == PlayerSort::Id ? "id" + dir
-		: std::string(kSortColumns[static_cast<int>(q.sort)]) + dir + ", id" + dir;
-	for (const db::Row& r : c.query("SELECT id, name, vanilla_scores, DATE_FORMAT(first_seen, '%Y-%m-%d %H:%i'), "
-			 "DATE_FORMAT(last_seen, '%Y-%m-%d %H:%i') FROM players ORDER BY " + order + " LIMIT " + std::to_string(count) +
+	const std::string order = q.sort == PlayerSort::Id ? "p.id" + dir
+		: std::string(kSortColumns[static_cast<int>(q.sort)]) + dir + ", p.id" + dir;
+	// (The block's players, then whether they are blacklisted: the scores
+	// function's links let those in.)
+	for (const db::Row& r : c.query("SELECT p.id, p.name, p.vanilla_scores, p.userlevel_scores, p.maps, "
+			 "DATE_FORMAT(p.first_seen, '%Y-%m-%d %H:%i'), DATE_FORMAT(p.last_seen, '%Y-%m-%d %H:%i'), "
+			 "p.id IN (SELECT player_id FROM blacklist) FROM players p ORDER BY " + order + " LIMIT " + std::to_string(count) +
 			 " OFFSET " + std::to_string(from))) {
 		PlayerRow p;
 		p.id = static_cast<uint32_t>(std::stoul(*r[0]));
 		p.name = r[1];
-		p.scores = r[2] ? std::stoull(*r[2]) : 0;
-		p.first = r[3].value_or("");
-		p.last = r[4].value_or("");
+		p.scores = std::stoull(r[2].value_or("0"));
+		p.userlevelScores = std::stoull(r[3].value_or("0"));
+		p.maps = std::stoull(r[4].value_or("0"));
+		p.first = r[5].value_or("");
+		p.last = r[6].value_or("");
+		p.blacklisted = r[7].value_or("0") == "1";
 		out.push_back(std::move(p));
 	}
 	return out;

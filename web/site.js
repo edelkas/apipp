@@ -572,6 +572,306 @@
 		palette.addEventListener('change', function () {
 			palette.form.submit();
 		});
+		each(palette.form.querySelectorAll('input[name="decor"]'), function (radio) {
+			radio.addEventListener('change', function () {
+				palette.form.submit();
+			});
+		});
+	}
+
+	// The decor (web/decor.h, docs/web.md): a floor guard on the top bar, a
+	// zap drone inside the frame, a deathball after the pointer. Dynamic,
+	// they move as the game moves them (the reconstruction's
+	// src/physics/entities: 60 ticks a second, a pixel a game unit, 24 a
+	// tile; the animation rates from npp.vars); static, they are placed at
+	// random and left there.
+	function setUpDecor() {
+		var body = document.body;
+		if (!body.classList.contains('decor')) {
+			return;
+		}
+		var moving = body.classList.contains('decor-dynamic');
+		var TILE = 24;
+		var HALF = TILE / 2;
+		var entities = [];
+		function between(a, b) {
+			return a + Math.random() * Math.max(0, b - a);
+		}
+		function clamp(v, lo, hi) {
+			return Math.min(Math.max(v, lo), Math.max(lo, hi));
+		}
+		var guard = document.getElementById('floorguard');
+		var bar = document.getElementById('menu');
+		if (guard && bar) {
+			entities.push(floorGuard(guard, bar));
+		}
+		var drone = document.getElementById('zap-drone');
+		if (drone && body.classList.contains('framed')) {
+			entities.push(zapDrone(drone));
+		}
+		var ball = document.getElementById('deathball');
+		if (ball) {
+			entities.push(deathball(ball));
+		}
+		each(entities, function (e) {
+			e.draw();
+		});
+		if (!moving || !entities.length) {
+			return;
+		}
+		var last = null;
+		var spare = 0;
+		function frame(now) {
+			if (last !== null) {
+				spare += Math.min(now - last, 250); // (back from a hidden tab: no rush to catch up)
+				while (spare >= 1000 / 60) {
+					spare -= 1000 / 60;
+					each(entities, function (e) {
+						e.tick();
+					});
+				}
+			}
+			last = now;
+			each(entities, function (e) {
+				e.draw();
+			});
+			window.requestAnimationFrame(frame);
+		}
+		window.requestAnimationFrame(frame);
+
+		// EntityFloorGuard: still until it charges, then 24/7 a tick until
+		// it stops dead (at a wall in the game; here a few tiles on, in the
+		// bar). Its eye, a capsule, stretches where it goes (16/s), and back
+		// at half the rate.
+		function floorGuard(el, bar) {
+			var SPEED = 24 / 7;
+			var EYE = 16 / 60;
+			var REACH = 5; // the eye's stretch, in the sheet's units (44 a tile)
+			var eye = el.querySelector('circle');
+			var line = null;
+			if (eye) {
+				line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+				line.setAttribute('class', 'guard-eye');
+				line.setAttribute('y1', eye.getAttribute('cy'));
+				line.setAttribute('y2', eye.getAttribute('cy'));
+				eye.parentNode.replaceChild(line, eye);
+			}
+			var x = between(HALF, bar.clientWidth - HALF);
+			var dir = 0;
+			var goal = x;
+			var look = 0;
+			var wait = Math.round(between(60, 240));
+			return {
+				tick: function () {
+					var lo = HALF;
+					var hi = bar.clientWidth - HALF;
+					if (dir === 0) {
+						wait--;
+						if (wait <= 0) {
+							var d = Math.random() < 0.5 ? -1 : 1;
+							var n = 2 + Math.floor(Math.random() * 6);
+							if (x + d * n * TILE < lo || x + d * n * TILE > hi) {
+								d = -d;
+							}
+							var to = clamp(x + d * n * TILE, lo, hi);
+							if (Math.abs(to - x) >= TILE) {
+								dir = d;
+								goal = to;
+							} else {
+								wait = 60;
+							}
+						}
+					} else {
+						x += SPEED * dir;
+						if ((goal - x) * dir <= 0) {
+							x = goal;
+							dir = 0;
+							wait = Math.round(between(90, 420));
+						}
+					}
+					x = clamp(x, lo, hi);
+					var rate = EYE * (dir === 0 ? 0.5 : 1);
+					look = look > dir ? Math.max(look - rate, dir) : Math.min(look + rate, dir);
+				},
+				draw: function () {
+					el.style.transform = 'translate(' + (x - HALF) + 'px, 0)';
+					if (line) {
+						line.setAttribute('x1', Math.min(0, look) * REACH - 0.01);
+						line.setAttribute('x2', Math.max(0, look) * REACH + 0.01);
+					}
+				}
+			};
+		}
+
+		// EntityDroneZap: 8/7 a tick along the frame's inside, a wall always
+		// on the same side (the game's drones that turn one way first), its
+		// body turning towards where it goes at 12/s (updateTurn).
+		function zapDrone(el) {
+			var SPEED = 8 / 7;
+			var TURN = 12 / 60;
+			var ANGLES = [0, Math.PI / 2, Math.PI, -Math.PI / 2]; // right, down, left, up
+			var turn = Math.random() < 0.5 ? 1 : -1;               // 1: clockwise on the screen
+			function lane() {
+				return {l: HALF, t: HALF, r: Math.max(HALF, body.clientWidth - HALF), b: Math.max(HALF, body.clientHeight - HALF)};
+			}
+			// The side each heading follows: top, right, bottom, left.
+			var WALL = turn === 1 ? [0, 1, 2, 3] : [2, 3, 0, 1];
+			var HEADING = turn === 1 ? [0, 1, 2, 3] : [2, 3, 0, 1]; // the heading along each side
+			var a = lane();
+			var w = a.r - a.l;
+			var h = a.b - a.t;
+			var at = Math.random() * 2 * (w + h);
+			var side = at < w ? 0 : at < w + h ? 1 : at < 2 * w + h ? 2 : 3;
+			var x = side === 0 ? a.l + at : side === 1 ? a.r : side === 2 ? a.r - (at - w - h) : a.l;
+			var y = side === 0 ? a.t : side === 1 ? a.t + (at - w) : side === 2 ? a.b : a.b - (at - 2 * w - h);
+			var dir = HEADING[side];
+			var angle = ANGLES[dir];
+			function wrap(v) {
+				while (v >= Math.PI) {
+					v -= 2 * Math.PI;
+				}
+				while (v < -Math.PI) {
+					v += 2 * Math.PI;
+				}
+				return v;
+			}
+			function keep(a) {
+				var wall = WALL[dir];
+				x = wall === 1 ? a.r : wall === 3 ? a.l : clamp(x, a.l, a.r);
+				y = wall === 0 ? a.t : wall === 2 ? a.b : clamp(y, a.t, a.b);
+			}
+			return {
+				tick: function () {
+					var a = lane();
+					keep(a);
+					// Forward; at a corner, the rest of the step the new way.
+					var step = SPEED;
+					for (var i = 0; i < 4 && step > 0; i++) {
+						var ahead = dir === 0 ? a.r - x : dir === 1 ? a.b - y : dir === 2 ? x - a.l : y - a.t;
+						var go = Math.min(step, Math.max(0, ahead));
+						x += go * (dir === 0 ? 1 : dir === 2 ? -1 : 0);
+						y += go * (dir === 1 ? 1 : dir === 3 ? -1 : 0);
+						step -= go;
+						if (step > 0 || ahead <= 0) {
+							dir = (dir + turn + 4) % 4;
+							keep(a);
+						}
+					}
+					var diff = wrap(ANGLES[dir] - angle);
+					angle = Math.abs(diff) < 0.01 * Math.PI / 2 ? ANGLES[dir] : angle + TURN * diff;
+				},
+				draw: function () {
+					el.style.transform = 'translate(' + (x - HALF) + 'px, ' + (y - HALF) + 'px) rotate(' + angle + 'rad)';
+				}
+			};
+		}
+
+		// EntityBat: steers at 0.04 a tick towards its target (here the
+		// pointer), easing down to 0.85 a tick; without one it slows (0.95 a
+		// tick). It bounces off the window's edges as off the level (twice
+		// as hard above 1.35), and its rings spin faster the nearer the
+		// target (anim_bat_mid_rot_rate 3.25, anim_bat_out_rot_rate -5.3333).
+		function deathball(el) {
+			var RADIUS = 8;
+			var rings = el.children; // the sheet's: the core, the middle ring, the outer ring
+			var mid = Math.PI / 4;
+			var out = -Math.PI / 4;
+			var vx = 0;
+			var vy = 0;
+			var spin = 0;
+			var target = null;
+			var x;
+			var y;
+			if (moving) {
+				x = between(RADIUS, window.innerWidth - RADIUS);
+				y = between(RADIUS, window.innerHeight - RADIUS);
+				document.addEventListener('pointermove', function (e) {
+					target = {x: e.clientX, y: e.clientY};
+				}, {passive: true});
+				document.addEventListener('mouseout', function (e) {
+					if (!e.relatedTarget) {
+						target = null; // (out of the window)
+					}
+				});
+				window.addEventListener('blur', function () {
+					target = null;
+				});
+			} else {
+				// Still: somewhere on the page's first screen.
+				var top = body.getBoundingClientRect().top + body.clientTop;
+				x = between(RADIUS, body.clientWidth - RADIUS);
+				y = between(RADIUS, Math.min(body.clientHeight, window.innerHeight - top) - RADIUS);
+			}
+			el.style.visibility = 'visible';
+			return {
+				tick: function () {
+					if (target) {
+						var dx = target.x - x;
+						var dy = target.y - y;
+						var d = Math.sqrt(dx * dx + dy * dy);
+						if (d !== 0) {
+							vx += dx / d * 0.04;
+							vy += dy / d * 0.04;
+						}
+						var speed = Math.sqrt(vx * vx + vy * vy);
+						var excess = speed - 0.85;
+						if (excess > 0) {
+							excess *= 0.9;
+							var to = excess < 0.01 ? 0.85 : excess + 0.85;
+							vx = vx / speed * to;
+							vy = vy / speed * to;
+						}
+						spin = 1 - Math.min(Math.max(d / 400, 0), 0.75);
+					} else {
+						vx *= 0.95;
+						vy *= 0.95;
+						spin *= 0.9725;
+					}
+					x += vx;
+					y += vy;
+					var w = document.documentElement.clientWidth;
+					var h = document.documentElement.clientHeight;
+					var nx = 0;
+					var ny = 0;
+					if (x < RADIUS) {
+						x = RADIUS;
+						nx += 1;
+					}
+					if (x > w - RADIUS) {
+						x = w - RADIUS;
+						nx -= 1;
+					}
+					if (y < RADIUS) {
+						y = RADIUS;
+						ny += 1;
+					}
+					if (y > h - RADIUS) {
+						y = h - RADIUS;
+						ny -= 1;
+					}
+					var n = Math.sqrt(nx * nx + ny * ny);
+					if (n !== 0) {
+						nx /= n;
+						ny /= n;
+						var into = nx * vx + ny * vy;
+						if (into < 0) {
+							var bounce = Math.sqrt(vx * vx + vy * vy) > 1.35 ? 2 : 1;
+							vx -= into * nx * bounce;
+							vy -= into * ny * bounce;
+						}
+					}
+					mid += 3.25 / 60 * spin * 1.5;
+					out += -5.3333 / 60 * spin * 1.5;
+				},
+				draw: function () {
+					el.style.transform = 'translate(' + (x - HALF) + 'px, ' + (y - HALF) + 'px)';
+					if (rings.length >= 3) {
+						rings[1].setAttribute('transform', 'rotate(' + (mid - Math.PI / 4) * 180 / Math.PI + ')');
+						rings[2].setAttribute('transform', 'rotate(' + (out + Math.PI / 4) * 180 / Math.PI + ')');
+					}
+				}
+			};
+		}
 	}
 
 	// The rankings' form: the rows of the kind chosen (data-kinds), the
@@ -653,4 +953,5 @@
 	setUpScoresForm();
 	setUpScores();
 	setUpConfig();
+	setUpDecor();
 })();

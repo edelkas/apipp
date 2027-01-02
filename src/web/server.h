@@ -93,8 +93,12 @@ private:
 	std::shared_ptr<const SpreadList> spreadList(const SpreadQuery& q, double keep);
 };
 
+// A cookie's value in a request's Cookie header (percent-decoded; "" none).
+std::string cookieValue(const std::string& cookieHeader, const std::string& cookie);
 // The palette a request's cookie names (index), -1 for none or unknown.
 int cookiePalette(const std::string& cookieHeader);
+// The decor its cookie names (dynamic for none or unknown).
+Decor cookieDecor(const std::string& cookieHeader);
 // Whether `back` is an address of this site to return to: a path, not
 // another site's (//host), nor /config.
 bool safeBack(const std::string& back);

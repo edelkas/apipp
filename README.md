@@ -51,8 +51,10 @@ official server's data. Work in progress. So far:
   cleanliness, a story 0th's deaths, sorted by any column); an episode or
   story run's level scores, splits and deaths; a random level, userlevel or
   player from the search box; every archived player with their vanilla
-  scores and when first and last seen, sorted by any of them; a
-  palette per visitor; a frame of tiles around it all. The userlevels
+  and userlevel scores, maps, and when first and last seen, sorted by any
+  of them; a palette per visitor; a frame of tiles around it all; the
+  game's entities as decor (a floor guard on the top bar, a zap drone in
+  the frame, a deathball after the pointer, moving as in the game). The userlevels
   function comes next.
 - **Settings from the command line** (`apipp config`, docs/config.md): any
   setting shown or changed in the file, its comments kept; at `start`'s

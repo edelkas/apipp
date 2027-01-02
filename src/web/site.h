@@ -13,6 +13,7 @@
 #include "app/config.h"
 #include "web/boards.h"
 #include "web/campaign.h"
+#include "web/decor.h"
 #include "web/spreads.h"
 #include "web/players.h"
 #include "web/playerlist.h"
@@ -71,6 +72,7 @@ struct Site {
 	std::vector<app::Config::Web::Link> links;
 	std::string defaultPalette;   // [web] palette
 	std::string palette;          // the visitor's own choice ("" none: the default)
+	Decor decor = Decor::Dynamic; // the visitor's decor (web/decor.h)
 	std::string self;             // the page's address (path and query), to come back to from /config
 };
 

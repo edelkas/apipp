@@ -153,9 +153,11 @@ form.search input {
 	min-width: 0;
 }
 
-/* The Config box: a palette (site.js sets it as soon as it is picked). */
+/* The Config box: a palette, then the decor on a line of its own (site.js
+   sets either as soon as it is picked). */
 form.config {
 	display: flex;
+	flex-wrap: wrap;
 	gap: 3px;
 	margin: 2px 0;
 }
@@ -166,6 +168,22 @@ form.config label {
 	gap: 6px;
 	align-items: center;
 	min-width: 0;
+}
+
+form.config .decor-choice {
+	flex-basis: 100%;
+	display: flex;
+	gap: 10px;
+	align-items: center;
+}
+
+form.config .decor-choice label {
+	flex: 0 0 auto;
+	gap: 2px;
+}
+
+form.config .decor-choice input {
+	margin: 0;
 }
 
 form.config select {
@@ -300,4 +318,71 @@ footer {
 		min-height: 100vh;
 		padding: 4px 6px 8px;
 	}
+}
+
+/* The decor (web/decor.h, docs/web.md): the game's entities from
+   web/sprites.svg, one tile each, as in a level (a pixel a game unit), in
+   the palette's colours (/theme.css); site.js places them, and moves them
+   when the decor is dynamic. They never take the pointer. */
+svg.sprite {
+	overflow: visible;
+	pointer-events: none;
+}
+
+svg.gold {
+	width: 12px;
+	height: 12px;
+	vertical-align: -2px;
+}
+
+body.decor #menu a {
+	margin: 0 3px;
+}
+
+body.decor td.links a {
+	margin: 0;
+}
+
+body.decor {
+	position: relative;
+}
+
+/* Inside the frame, a tile's lane all round for the drone. */
+body.framed.decor {
+	padding: var(--tile);
+}
+
+#menu {
+	position: relative;
+}
+
+svg.entity {
+	position: absolute;
+	left: 0;
+	top: 0;
+	width: var(--tile);
+	height: var(--tile);
+	z-index: 5;
+}
+
+/* The floor guard stands on the bar (past its top border). */
+#floorguard {
+	top: calc(-1 * var(--tile) - 1px);
+}
+
+#floorguard line.guard-eye {
+	stroke: var(--floorguard-eye);
+	stroke-width: 6px;
+	stroke-linecap: round;
+}
+
+/* The deathball: over the window when it moves, on the page when still;
+   out of sight until placed. */
+#deathball {
+	position: fixed;
+	visibility: hidden;
+}
+
+body.decor-static #deathball {
+	position: absolute;
 }
