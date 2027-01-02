@@ -1043,6 +1043,10 @@ void testWeb()
 	CHECK(badRandom && badRandom->status == 400 && badRandom->body.find("A random level, userlevel or player.") != std::string::npos);
 	CHECK(badRandom->body.find("<button type=\"submit\" formaction=\"/random\" formnovalidate title=\"a random one\">random"
 		"</button></form>") != std::string::npos);
+	auto noMaxes = client.Get("/maxes");
+	CHECK(noMaxes && noMaxes->status == 503 && noMaxes->body.find("The database is not available.") != std::string::npos);
+	auto badMaxes = client.Get("/maxes/block?type=any");
+	CHECK(badMaxes && badMaxes->status == 400);
 	auto noUserlevels = client.Get("/userlevels");
 	CHECK(noUserlevels && noUserlevels->status == 503 && noUserlevels->body.find("The database is not available.") != std::string::npos &&
 		noUserlevels->body.find("<a href=\"/userlevels\" class=\"current\">") != std::string::npos);
@@ -1401,6 +1405,86 @@ void testUserlevelList()
 	CHECK(web::userlevelsBlock(rows, 125175, 300).find("<table data-total=\"125175\" data-from=\"300\">") == 0);
 	CHECK(web::userlevelsListPage(site, side, o, "bad", nullptr, 0, 0, 0, 20).status == 400 &&
 		web::userlevelsListPage(site, side, o, "", nullptr, 0, 0, 0, 20).status == 503);
+}
+
+// The maxes function: its parameters, order, page and blocks.
+void testMaxes()
+{
+	using P = std::multimap<std::string, std::string>;
+	web::MaxQuery q;
+	std::string error;
+	CHECK(web::parseMaxQuery(P{}, q, error) && q.board == scores::Board::Level && q.mode == 0 && q.tab < 0 && !q.player &&
+		web::maxQueryString(q) == "type=level&mode=solo&tab=&player=");
+	CHECK(web::parseMaxQuery(P{{"type", "userlevel"}, {"mode", ""}, {"tab", "3"}, {"player", "-1"}}, q, error) &&
+		q.board == scores::Board::Userlevel && q.mode < 0 && q.tab < 0 && q.player && *q.player == 4294967295u &&
+		web::maxQueryString(q) == "type=userlevel&mode=&tab=&player=-1");
+	CHECK(web::parseMaxQuery(P{{"type", "episode"}, {"mode", "coop"}, {"tab", "2"}, {"player", "42"}}, q, error) &&
+		q.board == scores::Board::Episode && q.mode == 1 && q.tab == 2 && *q.player == 42);
+	CHECK(!web::parseMaxQuery(P{{"type", "any"}}, q, error) && error == "The maxes are of levels, episodes, stories or userlevels.");
+	CHECK(!web::parseMaxQuery(P{{"player", "x1"}}, q, error) && !web::parseMaxQuery(P{{"player", "4294967296"}}, q, error) &&
+		!web::parseMaxQuery(P{{"mode", "duo"}}, q, error) && !web::parseMaxQuery(P{{"tab", "7"}}, q, error));
+	std::vector<web::Max> m(3);
+	m[0].board = 9;
+	m[0].ties = 2;
+	m[1].board = 5;
+	m[1].ties = 40;
+	m[2].board = 3;
+	m[2].ties = 2;
+	web::sortMaxes(m);
+	CHECK(m[0].board == 5 && m[1].board == 3 && m[2].board == 9);
+
+	web::Site site;
+	web::SideData side;
+	web::MaxList list;
+	list.query = web::MaxQuery();
+	list.computedAt = 1767225600; // 2026-01-01 00:00 UTC
+	web::Max a;
+	a.board = 12;
+	a.mode = 0;
+	a.tab = 0;
+	a.code = "SI-A-00-02";
+	a.name = "a <b>";
+	a.ties = 40;
+	a.score = 5460;
+	list.maxes = {a};
+	const std::string html = web::renderPage(site, web::maxesPage(site, side, list.query, "", {}, &list, 0, 0, 20));
+	CHECK(html.find("<a href=\"/maxes\" class=\"current\">") != std::string::npos &&
+		html.find("<a href=\"/spreads\">spreads</a>") < html.find("<a href=\"/maxes\""));
+	CHECK(html.find("<th colspan=\"7\">Maxes of solo levels: 1 level <span class=\"dim\">(as of 00:00 UTC)</span></th>") !=
+		std::string::npos && html.find("data-src=\"/maxes/block?type=level&amp;mode=solo&amp;tab=&amp;player=\"") != std::string::npos);
+	CHECK(html.find("<th class=\"n\">#</th><th class=\"n\">ID</th><th>mode</th><th>tab</th><th>code</th><th>name</th>"
+		"<th class=\"n\" title=\"the runs tied for 0th\">ties</th>") != std::string::npos);
+	CHECK(html.find("<tr data-rank=\"0\"><td class=\"n\">0</td><td class=\"n\">12</td><td>Solo</td><td>SI</td><td class=\"nowrap\">"
+		"SI-A-00-02</td><td><a href=\"/level/12\">a &lt;b&gt;</a></td><td class=\"n\" title=\"40 runs at 91.000\">40</td></tr>") !=
+		std::string::npos);
+	CHECK(html.find("name=\"player\"") != std::string::npos && html.find("<form id=\"maxes\" action=\"/maxes\"") != std::string::npos);
+	// A player's: the title names them; an unknown one, a message.
+	list.query.player = 7;
+	list.playerKnown = true;
+	list.player = "p&q";
+	CHECK(web::renderPage(site, web::maxesPage(site, side, list.query, "", {}, &list, 0, 0, 20)).find(
+		"Maxes of solo levels that <a href=\"/player/7\">p&amp;q</a> has not tied: 1 level") != std::string::npos);
+	list.playerKnown = false;
+	const web::Page unknown = web::maxesPage(site, side, list.query, "", {}, &list, 0, 0, 20);
+	CHECK(unknown.status == 404 && web::renderPage(site, unknown).find("There is no player 7 in the database.") != std::string::npos);
+	// Userlevels: no tab or code; episodes: the code links.
+	list.query = web::MaxQuery();
+	list.query.board = scores::Board::Userlevel;
+	list.query.mode = -1;
+	list.maxes[0].board = 30000;
+	list.maxes[0].name = "u";
+	const std::string uh = web::renderPage(site, web::maxesPage(site, side, list.query, "", {}, &list, 0, 0, 20));
+	CHECK(uh.find("<th colspan=\"5\">Maxes of every mode&#39;s userlevels: 1 userlevel") != std::string::npos &&
+		uh.find("<td class=\"n\">30000</td><td>Solo</td><td><a href=\"/userlevel/30000\">u</a></td><td class=\"n\"") != std::string::npos);
+	list.query.board = scores::Board::Episode;
+	list.maxes[0].board = 2;
+	list.maxes[0].code = "SI-A-02";
+	CHECK(web::maxesBlock(list, 0, 100).find("<td>SI</td><td class=\"nowrap\"><a href=\"/episode/2\">SI-A-02</a></td><td class=\"n\"") !=
+		std::string::npos);
+	list.maxes.clear();
+	CHECK(web::renderPage(site, web::maxesPage(site, side, list.query, "", {}, &list, 0, 0, 20)).find("No 0th tied there.") !=
+		std::string::npos);
+	CHECK(web::maxesPage(site, side, list.query, "bad", {}, nullptr, 0, 0, 20).status == 400);
 }
 
 // The decor's sprites, from web/sprites.svg.
@@ -2756,6 +2840,7 @@ int main(int argc, char** argv)
 	testBoardPage();
 	testPlayerPage();
 	testDecor();
+	testMaxes();
 	testUserlevelList();
 	testPlayerList();
 	testScoresPage();

@@ -46,7 +46,8 @@ official server's data. Work in progress. So far:
   ranks, gold, points, average rank or total score, on any modes, types
   and tabs, with ties or not, against the most possible or the
   community's total); the boards by the spread of their scores between
-  two ranks; the campaign's levels, episodes and stories by mode
+  two ranks; the maxes (boards by their ties for 0th, those a player has
+  not tied); the campaign's levels, episodes and stories by mode
   and tab (each one's 0th, scores and gold, an episode's or story's
   cleanliness, a story 0th's deaths, sorted by any column); an episode or
   story run's level scores, splits and deaths; a random level, userlevel or

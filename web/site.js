@@ -938,7 +938,16 @@
 			each(byMode[mode.value || 'any'] || [], function (t) {
 				tab.add(new Option(t[1], t[0], false, t[0] === keep));
 			});
+			untabbed();
 		}
+		// A type with no tabs at all (the userlevels): no tab to pick.
+		function untabbed() {
+			var byMode = type ? tabs[type.value] || {} : tabs;
+			tab.disabled = !Object.keys(byMode).some(function (m) {
+				return byMode[m].length > 0;
+			});
+		}
+		untabbed();
 		mode.addEventListener('change', fill);
 		if (type) {
 			type.addEventListener('change', fillModes);
@@ -951,6 +960,7 @@
 	setUpBoard(document.getElementById('board'));
 	setUpBoard(document.getElementById('ranking'));
 	setUpBoard(document.getElementById('spreads-list'));
+	setUpBoard(document.getElementById('maxes-list'));
 	setUpBoard(document.getElementById('players-list'));
 	setUpBoard(document.getElementById('userlevels-list'));
 	setUpRankingsForm();

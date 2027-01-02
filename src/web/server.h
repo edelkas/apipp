@@ -82,6 +82,8 @@ private:
 	std::shared_ptr<const Ranking> ranking(const RankingQuery& q, double keep);
 	KeptResults<SpreadList> spreads_; // computed spreads, kept as long
 	KeptResults<UserlevelOrder> userlevelOrders_; // the userlevels list's orders, as long
+	KeptResults<MaxList> maxes_;                  // computed maxes, as long
+	std::shared_ptr<const MaxList> maxList(const MaxQuery& q, double keep);
 	std::shared_ptr<const UserlevelOrder> userlevelOrder(const ListOrder& order, double keep);
 	// The random button's ids by kind (SearchKind), read again after
 	// [web] stats_refresh seconds; a random one of them.

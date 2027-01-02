@@ -40,6 +40,8 @@ chain, and the key). There is no HTTP-to-HTTPS redirect.
 | `/rankings/block?...&from=N&count=C` | a block of a ranking, for site.js |
 | `/spreads` | the spreads ([below](#the-spreads)); `?from=N`: from place N |
 | `/spreads/block?...&from=N&count=C` | a block of the spreads, for site.js |
+| `/maxes` | the maxes ([below](#the-maxes)); `?from=N`: from place N |
+| `/maxes/block?...&from=N&count=C` | a block of the maxes, for site.js |
 | `/levels`, `/episodes`, `/stories` | the campaign's lists ([below](#the-campaigns-lists)); `?mode=M&tab=N` |
 | `/players` | the players ([below](#the-players)); `?sort=...&order=...&from=N` |
 | `/players/block?...&from=N&count=C` | a block of the players, for site.js |
@@ -720,6 +722,35 @@ list 4-6 ms. In MySQL, `GROUP BY` over the same ranges took 0.6 s
 (without ties) and 3.7 s (with ties, before schema 10) on the test
 database.
 
+## The maxes
+
+The bar's *maxes*, after the spreads: the boards whose 0th is tied by at
+least two runs, the most ties first (equal counts by board id). The
+community calls them maxes: so many runs at one score suggest it is the
+most there is. The form:
+
+| Field | Parameter | |
+|---|---|---|
+| type | `type=level\|episode\|story\|userlevel` | one type; levels at first |
+| mode | `mode=solo\|coop\|race` | empty: any; solo at first; the list follows the type |
+| tab | `tab=N` | empty: any (at first); none for userlevels (the list is off, a tab sent is left out) |
+| player | `player=ID` | only the maxes they have not tied (no run of theirs at the 0th's score); signed as the server's (`-1`); none at first |
+
+The list: # (the place, from 0), ID, mode, tab and code (the campaign's),
+name (levels' and userlevels'; an episode's or story's code links
+instead), ties (its tooltip: the 0th's score). A player not in the
+database gets a message (404). Paged as the spreads are (a block of 100,
+`/maxes/block`), kept `[web] rankings_refresh` seconds like them.
+
+The ties are tied ranks: runs at `tied_rank` 0, the ranked runs at the
+board's best score (a blacklisted player's runs have no rank). One
+`GROUP BY` board over the range `tied_rank = 0` of `ranking_tied_score`
+(`tied_rank`, board, `player_id`, `score`: the index alone, the player's
+too as `SUM(player_id = N) = 0`), the boards selected as the rankings
+select them, `HAVING COUNT(*) >= 2`; then the boards' fields, a thousand
+a query. On the test database: 216 level maxes (the most 40 ties), 2
+episodes, no story, 4 userlevels; a page 50-180 ms.
+
 ## The players
 
 The bar's *players*: every archived player (a row of `players`, 39,538 on
@@ -770,6 +801,16 @@ ranking, and a block is a slice of them read by primary key. Measured on
 the test database, all 1,252 blocks of each of 11 orders against the
 same SQL: the first page 44-237 ms (the order read), every block after 2-4
 ms. A map published meanwhile shows when the order is read again.
+## Checked (0.23.0, 2027-01-02)
+
+The maxes of 11 queries (levels by mode, by tab, with the player with the
+most ties for 0th; every mode's; episodes; stories; userlevels, by mode
+and with a player), every block, equal to SQL that does not use
+`tied_rank`: for each board, the ranked runs at its best ranked score
+(and none of the player's among them). In Chrome: 216 level maxes paged
+to the last block (201-216, all 2 ties), the form's type to userlevels
+(the modes kept, the tab list off) and back. No console message.
+
 ## Checked (0.22.0, 2027-01-02)
 
 The userlevels: every order as above, row by row; in Chrome, the headers,

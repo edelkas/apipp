@@ -14,6 +14,7 @@
 #include "web/boards.h"
 #include "web/campaign.h"
 #include "web/decor.h"
+#include "web/maxes.h"
 #include "web/spreads.h"
 #include "web/players.h"
 #include "web/playerlist.h"
@@ -162,6 +163,12 @@ Page spreadsPage(const Site& site, const SideData& data, const SpreadQuery& quer
 	uint64_t start, int pageSize);
 // A block of the spreads (from place `from`, `count` of them), for site.js.
 std::string spreadsBlock(const SpreadList& list, uint64_t from, unsigned count);
+// The maxes function: the form (the types' (mode, tab) `pairs`), then the
+// maxes from place `from` (a block; site.js pages the rest), or the error.
+Page maxesPage(const Site& site, const SideData& data, const MaxQuery& query, const std::string& error,
+	const std::map<scores::Board, std::vector<std::pair<int, int>>>& pairs, const MaxList* list, uint64_t from,
+	uint64_t start, int pageSize);
+std::string maxesBlock(const MaxList& list, uint64_t from, unsigned count);
 // The rankings function: its form, then the ranking (none: the form alone,
 // or the error), the block from place `from` (names: the block's players'),
 // the browser opening it at place `start`.

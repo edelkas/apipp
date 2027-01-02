@@ -226,6 +226,7 @@ const std::vector<Function>& functions()
 		{"/scores", "scores"},
 		{"/rankings", "rankings"},
 		{"/spreads", "spreads"},
+		{"/maxes", "maxes"},
 		{"/levels", "levels"},
 		{"/episodes", "episodes"},
 		{"/stories", "stories"},
@@ -1774,6 +1775,165 @@ std::string spreadsBlock(const SpreadList& list, uint64_t from, unsigned count)
 		"\"><tbody>\n";
 	for (uint64_t i = from; i < list.spreads.size() && i < from + count; i++) {
 		html += spreadRow(list, static_cast<size_t>(i));
+	}
+	return html + "</tbody></table>\n";
+}
+
+// -- the maxes -----------------------------------------------------------------
+
+namespace {
+
+const char* const kMaxTypes[4] = {"levels", "episodes", "stories", "userlevels"};
+
+// "solo levels in SI", "every mode's userlevels".
+std::string maxBoards(const MaxQuery& q)
+{
+	std::string s = (q.mode >= 0 ? std::string(modeName(q.mode)) + " " : std::string("every mode's ")) +
+		kMaxTypes[static_cast<int>(q.board)];
+	if (q.tab >= 0) {
+		s += " in " + tabLabel(q.mode, q.tab);
+	}
+	return s;
+}
+
+std::string maxRow(const MaxList& list, size_t i)
+{
+	const Max& m = list.maxes[i];
+	const scores::Board board = list.query.board;
+	const char* path = boardPath(board);
+	std::string row = "<tr data-rank=\"" + std::to_string(i) + "\"><td class=\"n\">" + std::to_string(i) + "</td><td class=\"n\">" +
+		std::to_string(m.board) + "</td><td>" + (m.mode >= 0 && m.mode < 3 ? kModeTitles[m.mode] : "?") + "</td>";
+	if (board == scores::Board::Userlevel) {
+		row += "<td>" + link(path, m.board, escape(m.name)) + "</td>";
+	} else if (board == scores::Board::Level) {
+		row += "<td>" + escape(tabPrefix(m.mode, m.tab)) + "</td><td class=\"nowrap\">" + escape(m.code) + "</td><td>" +
+			link(path, m.board, escape(m.name)) + "</td>";
+	} else {
+		row += "<td>" + escape(tabPrefix(m.mode, m.tab)) + "</td><td class=\"nowrap\">" + link(path, m.board, escape(m.code)) + "</td>";
+	}
+	return row + "<td class=\"n\" title=\"" + std::to_string(m.ties) + " runs at " + scoreText(m.score) + "\">" +
+		app::thousandsOf(m.ties) + "</td></tr>\n";
+}
+
+int maxColumns(scores::Board board)
+{
+	return board == scores::Board::Level ? 7 : board == scores::Board::Userlevel ? 5 : 6;
+}
+
+Box maxesFormBox(const MaxQuery& q, const std::map<scores::Board, std::vector<std::pair<int, int>>>& pairs)
+{
+	// Per type, per mode (and any), the tabs (site.js refills the mode and
+	// tab lists as the type and mode change: data-tabs; the userlevels have
+	// modes, no tabs).
+	std::string table = "{";
+	std::string typeSelect = "<select form=\"maxes\" name=\"type\" id=\"campaign-type\">";
+	const std::vector<std::pair<int, int>> none;
+	for (scores::Board b : {scores::Board::Level, scores::Board::Episode, scores::Board::Story, scores::Board::Userlevel}) {
+		const auto it = pairs.find(b);
+		table += std::string(table.size() > 1 ? "," : "") + "\"" + scores::boardInfo(b).name + "\":" +
+			tabChoicesJson(it == pairs.end() ? none : it->second);
+		typeSelect += option(scores::boardInfo(b).name, kMaxTypes[static_cast<int>(b)], q.board == b);
+	}
+	table += "}";
+	const auto it = pairs.find(q.board);
+	const std::vector<std::pair<int, int>>& own = it == pairs.end() ? none : it->second;
+	std::string rows = field("type", typeSelect + "</select>");
+	rows += field("mode", modeSelect("maxes", own, q.mode));
+	rows += field("tab", tabSelect("maxes", own, q.mode, q.tab, table));
+	rows += field("player", "<input form=\"maxes\" type=\"text\" name=\"player\" inputmode=\"numeric\" pattern=\"-?[0-9]{1,10}\" "
+		"maxlength=\"11\" placeholder=\"an ID\" value=\"" + (q.player ? signedId(*q.player) : std::string()) +
+		"\"> <span class=\"dim\">(only the maxes they have not tied)</span>");
+	rows += "<tr><td></td><td><form id=\"maxes\" action=\"/maxes\" method=\"get\"></form>"
+		"<button form=\"maxes\" type=\"submit\">show</button></td></tr>\n";
+	Box b = makeBox("Maxes", rows, 2);
+	b.cls = "form";
+	return b;
+}
+
+Box maxesListBox(const MaxList& list, uint64_t from, uint64_t start, int pageSize)
+{
+	const scores::Board board = list.query.board;
+	const int columns = maxColumns(board);
+	const uint64_t n = list.maxes.size();
+	std::string body;
+	for (uint64_t i = from; i < n && i < from + kRankingBlock; i++) {
+		body += maxRow(list, static_cast<size_t>(i));
+	}
+	const std::string query = maxQueryString(list.query);
+	const std::string self = "/maxes?" + query;
+	// Without the script: a block per page, links to the others.
+	auto at = [&self](uint64_t place, const char* label, bool on) {
+		return on ? "<a href=\"" + escape(self + "&from=" + std::to_string(place)) + "\">" + label + "</a> "
+				  : std::string("<a class=\"off\">") + label + "</a> ";
+	};
+	const uint64_t last = n == 0 ? 0 : (n - 1) / kRankingBlock * kRankingBlock;
+	const uint64_t shown = std::min<uint64_t>(n, from + kRankingBlock);
+	const std::string pager = at(0, "first", from > 0) + at(from >= kRankingBlock ? from - kRankingBlock : 0, "prev", from > 0) +
+		"<span>" + (n == 0 ? std::string("none") : app::thousandsOf(from + 1) + "-" + app::thousandsOf(shown) + " of " +
+			app::thousandsOf(n)) + "</span> " + at(from + kRankingBlock, "next", from + kRankingBlock < n) +
+		at(last, "last", from < last);
+	// "Maxes of solo levels in SI that <player> has not tied: 180 levels".
+	std::string who;
+	if (list.query.player) {
+		const uint32_t id = *list.query.player;
+		who = " that " + playerLink(id, list.player) + " has not tied";
+	}
+	const char* one = board == scores::Board::Level ? "level" : board == scores::Board::Episode ? "episode"
+		: board == scores::Board::Story ? "story" : "userlevel";
+	const std::string title = "Maxes of " + escape(maxBoards(list.query)) + who + ": " + app::thousandsOf(n) + " " +
+		(n == 1 ? one : kMaxTypes[static_cast<int>(board)]);
+	const std::string span = std::to_string(columns);
+	std::string heads = "<th class=\"n\">#</th><th class=\"n\">ID</th><th>mode</th>";
+	heads += board == scores::Board::Userlevel ? "<th>name</th>"
+		: board == scores::Board::Level ? "<th>tab</th><th>code</th><th>name</th>" : "<th>tab</th><th>code</th>";
+	heads += "<th class=\"n\" title=\"the runs tied for 0th\">ties</th>";
+	Box b;
+	b.own = true;
+	b.id = "maxes-list";
+	b.cls = "results board maxes";
+	b.rows = "<thead>\n<tr><th colspan=\"" + span + "\">" + title + " <span class=\"dim\">(as of " +
+		utcTime(list.computedAt).substr(11) + ")</span></th></tr>\n<tr class=\"columns\" data-src=\"/maxes/block?" +
+		escape(query) + "\" data-total=\"" + std::to_string(n) + "\" data-from=\"" + std::to_string(from) + "\" data-start=\"" +
+		std::to_string(start) + "\" data-block=\"" + std::to_string(kRankingBlock) + "\" data-page=\"" + std::to_string(pageSize) +
+		"\">" + heads + "</tr>\n</thead>\n<tbody>\n" +
+		(n == 0 ? "<tr><td colspan=\"" + span + "\" class=\"dim\">" + (list.query.player ? "None they have not tied."
+			: "No 0th tied there.") + "</td></tr>\n" : body) +
+		"</tbody>\n<tfoot><tr><td colspan=\"" + span + "\" class=\"bar pager\">" + pager + "</td></tr></tfoot>\n";
+	return b;
+}
+
+} // namespace
+
+Page maxesPage(const Site& site, const SideData& data, const MaxQuery& query, const std::string& error,
+	const std::map<scores::Board, std::vector<std::pair<int, int>>>& pairs, const MaxList* list, uint64_t from,
+	uint64_t start, int pageSize)
+{
+	Page page;
+	page.title = "maxes";
+	page.current = "/maxes";
+	page.middle.push_back(maxesFormBox(query, pairs));
+	std::string message = error;
+	if (message.empty() && list != nullptr && list->query.player && !list->playerKnown) {
+		message = "There is no player " + signedId(*list->query.player) + " in the database.";
+	}
+	if (!message.empty()) {
+		Box b = makeBox("Maxes", "<tr><td>" + escape(message) + "</td></tr>\n", 1);
+		b.cls = "results";
+		page.middle.push_back(b);
+		page.status = error.empty() ? 404 : 400;
+	} else if (list != nullptr) {
+		page.middle.push_back(maxesListBox(*list, from, start, pageSize));
+	}
+	addSideBoxes(page, site, data);
+	return page;
+}
+
+std::string maxesBlock(const MaxList& list, uint64_t from, unsigned count)
+{
+	std::string html = "<table data-total=\"" + std::to_string(list.maxes.size()) + "\" data-from=\"" + std::to_string(from) +
+		"\"><tbody>\n";
+	for (uint64_t i = from; i < list.maxes.size() && i < from + count; i++) {
+		html += maxRow(list, static_cast<size_t>(i));
 	}
 	return html + "</tbody></table>\n";
 }

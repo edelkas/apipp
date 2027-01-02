@@ -227,6 +227,21 @@ std::shared_ptr<const SpreadList> WebServer::spreadList(const SpreadQuery& q, do
 	return r;
 }
 
+std::shared_ptr<const MaxList> WebServer::maxList(const MaxQuery& q, double keep)
+{
+	const std::string key = maxQueryString(q);
+	const int64_t now = static_cast<int64_t>(std::time(nullptr));
+	if (std::shared_ptr<const MaxList> kept = maxes_.find(key, keep, now)) {
+		return kept;
+	}
+	auto r = std::make_shared<const MaxList>(pool_->run([&](db::Connection& c) { return computeMaxes(c, q); }));
+	APIPP_LOG_INFO("web: maxes %s: %zu boards in %.2f s", key.c_str(), r->maxes.size(), r->seconds);
+	if (keep > 0) {
+		maxes_.keep(key, r);
+	}
+	return r;
+}
+
 std::shared_ptr<const UserlevelOrder> WebServer::userlevelOrder(const ListOrder& order, double keep)
 {
 	const std::string key = listOrderString(userlevelListColumns(), order);
@@ -429,7 +444,7 @@ void WebServer::routes()
 	});
 	for (const Function& f : functions()) {
 		const std::string path = f.path;
-		if (path == "/scores" || path == "/rankings" || path == "/spreads" || path == "/players" || path == "/userlevels" || path == "/levels" || path == "/episodes" || path == "/stories") {
+		if (path == "/scores" || path == "/rankings" || path == "/spreads" || path == "/maxes" || path == "/players" || path == "/userlevels" || path == "/levels" || path == "/episodes" || path == "/stories") {
 			continue; // (below)
 		}
 		s.Get(path, [this, page, path](const httplib::Request& req, httplib::Response& res) {
@@ -962,6 +977,84 @@ void WebServer::routes()
 		}
 		res.set_header("Cache-Control", "no-cache");
 		res.set_content(spreadsBlock(*list, from, count), kHtml);
+	});
+	// The maxes: the form, and the maxes from place `from` (as the spreads);
+	// a block of them for site.js.
+	auto maxPairs = [](db::Connection& c) {
+		std::map<scores::Board, std::vector<std::pair<int, int>>> out;
+		for (scores::Board b : {scores::Board::Level, scores::Board::Episode, scores::Board::Story}) {
+			out[b] = campaignTabs(c, b);
+		}
+		for (const db::Row& r : c.query("SELECT DISTINCT mode FROM userlevels ORDER BY mode")) {
+			out[scores::Board::Userlevel].push_back({std::stoi(r[0].value_or("0")), -1}); // (no tabs)
+		}
+		return out;
+	};
+	s.Get("/maxes", [this, page, maxPairs](const httplib::Request& req, httplib::Response& res) {
+		const std::shared_ptr<const Look> look = this->look();
+		const Site site = siteFor(req, *look);
+		const int pageSize = look->web.searchPage;
+		MaxQuery query;
+		std::string error;
+		const bool valid = parseMaxQuery(paramsOf(req), query, error);
+		if (pool_ == nullptr) {
+			Page p = maxesPage(site, side(), query, "The database is not available.", {}, nullptr, 0, 0, pageSize);
+			p.status = 503;
+			page(res, site, p);
+			return;
+		}
+		const uint64_t start = numberParam(req, "from", 0, 0xffffffffULL);
+		uint64_t from = start / kRankingBlock * kRankingBlock;
+		std::map<scores::Board, std::vector<std::pair<int, int>>> pairs;
+		std::shared_ptr<const MaxList> list;
+		try {
+			pairs = pool_->run([&](db::Connection& c) { return maxPairs(c); });
+			if (valid) {
+				list = maxList(query, look->web.rankingsRefresh);
+				const uint64_t n = list->maxes.size();
+				if (n > 0 && from >= n) {
+					from = (n - 1) / kRankingBlock * kRankingBlock; // (past the end: the last block)
+				}
+			}
+		} catch (const db::Error& e) {
+			APIPP_LOG_WARNING("web: maxes: %s", e.what());
+			Page p = maxesPage(site, side(), query, "The database failed (logged). Try again later.", pairs, nullptr, 0, 0,
+				pageSize);
+			p.status = 503;
+			page(res, site, p);
+			return;
+		}
+		const uint64_t n = list ? list->maxes.size() : 0;
+		page(res, site, maxesPage(site, side(), query, error, pairs, list.get(), from,
+			std::min(start, std::max<uint64_t>(n, 1) - 1), pageSize));
+	});
+	s.Get("/maxes/block", [this](const httplib::Request& req, httplib::Response& res) {
+		auto text = [&res](int status, const std::string& t) {
+			res.status = status;
+			res.set_content(t + "\n", "text/plain; charset=utf-8");
+		};
+		MaxQuery query;
+		std::string error;
+		if (!parseMaxQuery(paramsOf(req), query, error)) {
+			text(400, error);
+			return;
+		}
+		if (pool_ == nullptr) {
+			text(503, "the database is not available");
+			return;
+		}
+		const uint64_t from = numberParam(req, "from", 0, 0xffffffffULL);
+		const unsigned count = static_cast<unsigned>(std::max<uint64_t>(1, numberParam(req, "count", kRankingBlock, kRankingBlock)));
+		std::shared_ptr<const MaxList> list;
+		try {
+			list = maxList(query, look()->web.rankingsRefresh);
+		} catch (const db::Error& e) {
+			APIPP_LOG_WARNING("web: maxes block: %s", e.what());
+			text(503, "the database failed (logged)");
+			return;
+		}
+		res.set_header("Cache-Control", "no-cache");
+		res.set_content(maxesBlock(*list, from, count), kHtml);
 	});
 	// The players: the list from place `from` (?from=N, floored to a block;
 	// ?sort=...&order=...), a block of it for site.js.
